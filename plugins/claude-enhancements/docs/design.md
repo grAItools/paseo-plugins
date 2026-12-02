@@ -13,7 +13,8 @@ default, because Anthropic has not said whether custom values are acceptable.
 ## Behaviour
 
 While the switch is on, `agent.open.before` adds `CLAUDE_CODE_ENTRYPOINT=Paseo` for provider `claude` and keeps the rest
-of the environment, so it works next to other plugins that add variables there.
+of the environment, so other plugins can add variables there too. Checked on 2026-12-02 with Auto Compact for Claude:
+a new session had the label and that plugin's `CLAUDE_CODE_PLUGIN_DIRS`.
 
 - The hook is registered only while the switch is on. Adding or removing it makes Paseo reopen every open session before
   its next prompt, which ends the crons, wake-ups and background work of that session. The same happens on a plugin
@@ -21,6 +22,11 @@ of the environment, so it works next to other plugins that add variables there.
 - The hook is added 2 s after the plugin starts, because the daemon can miss one added while the plugin is loading.
   If `label on` is missing from the log after a start, toggle the switch.
 - In both `sdk-cli` to `Paseo` reopens found in the transcripts on 2026-12-02, the earlier prefix was read from the cache.
+- **The auto-compact window.** In Claude Code 2.1.334's code the default of about 400k tokens applies only to known
+  entrypoints, so a custom label may lose it. This was read, not measured. An `autoCompactWindow` set for each model in
+  `~/.claude/settings.json` should not be affected.
+- **The label does not bring back `idleCompaction`.** Claude Code runs that only in interactive sessions and for a fixed
+  list of entrypoints, and neither `sdk-cli` nor `Paseo` is on it (read in the same code).
 
 ## Settings
 
