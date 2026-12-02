@@ -1,21 +1,43 @@
-# paseo-claude-enhancements
+# paseo-plugins
 
-A [Paseo](https://paseo.sh) plugin for Claude Code agents. Requires Paseo 0.17.4 or later and, for the compaction,
-a Claude Code that uses the 1 h prompt cache.
+Plugins for [Paseo](https://paseo.sh).
 
-- **Idle compaction**: sends `/compact` to an idle agent 50 to 57 minutes after its last request, when its context
-  holds at least 150,000 tokens. It starts in **dry-run** mode, which only logs what it would do.
-- **Entrypoint label** (off): starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=Paseo`. Anthropic has not said
-  whether custom values are acceptable. Decide for yourself before turning it on.
+| Plugin | What it does |
+|---|---|
+| [claude-enhancements](plugins/claude-enhancements) | Compacts idle Claude Code agents before their prompt cache expires, and can label sessions as Paseo |
+
+## Install
+
+Each plugin is a folder below `plugins/`, named after its plugin ID, and has its own tags, `<id>-v<version>`:
 
 ```bash
-paseo plugin install git:grAItools/paseo-claude-enhancements --ref <commit>
-paseo plugin logs claude-enhancements
+paseo plugin install git:grAItools/paseo-plugins:plugins/<id> --ref <id>-v<version>
+paseo plugin update <id> --ref <id>-v<version>
 ```
 
-The switches are in the plugin's settings screen (Settings → Plugins). The plugin reads the session transcripts in
-`~/.claude/projects` on the daemon machine and sends nothing anywhere except `/compact` to the agent. Its log
-holds agent IDs, sizes and ages, and no message text.
+A plain `paseo plugin update <id>` follows the latest commit on `main`, whichever plugin that commit changed.
 
-The conditions, limits and reasons are in [docs/design.md](docs/design.md). To work on it: `npm ci`,
-`npm run typecheck`, `npm test`.
+## Develop
+
+```bash
+npm ci
+npm run typecheck
+npm test
+```
+
+The plugins are npm workspaces with one lock file at the root and a shared `tsconfig.base.json`. A plugin must be
+self-contained: Paseo's compiler rejects relative imports from outside its folder.
+
+A plugin with runtime dependencies needs a `build` step in its `paseo-plugin.json`, since Paseo installs none by itself:
+`"build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]]`.
+
+To add a plugin:
+
+1. Create it with `paseo plugin init plugins/<id>`.
+2. Replace its `tsconfig.json` with one like the other plugins', which extends `../../tsconfig.base.json`, and give its
+   `package.json` the `typecheck` and `test` scripts.
+3. Run `npm install` at the root and commit `package-lock.json`; `npm ci` fails without it.
+4. Add a row to the table above.
+
+Before 2026-12-02 this repository was `paseo-claude-enhancements`, with that plugin at its root. An install from then
+cannot update past the move: remove it, which deletes its settings, and install it again from the new source.
