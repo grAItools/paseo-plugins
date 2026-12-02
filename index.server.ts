@@ -20,6 +20,7 @@ export default function contribute(server: PluginServerContext) {
   };
   const removers = [server.addHook("agent.turn.before", keepHandle), server.addHook("agent.turn.after", keepHandle)];
 
+  let announced = false;
   const watcher = createWatcher({
     async readSettings() {
       const state = await settings.read();
@@ -33,6 +34,8 @@ export default function contribute(server: PluginServerContext) {
         agents.push(...page.entries.map((entry) => entry.agent));
         cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
       } while (cursor);
+      if (!announced) log(`first check: ${agents.length} agents`);
+      announced = true;
       return agents;
     },
     async refresh(id) {
