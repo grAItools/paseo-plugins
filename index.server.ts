@@ -1,5 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import type { AgentFacts } from "./server/decide.ts";
+import { type AgentFacts, skipBySnapshot } from "./server/decide.ts";
 import { readTranscript } from "./server/transcript.ts";
 import { createWatcher } from "./server/watcher.ts";
 import { settingsDefinition } from "./shared/settings.ts";
@@ -8,6 +8,16 @@ import { settingsDefinition } from "./shared/settings.ts";
 type Paseo = Parameters<Parameters<PluginServerContext["addHook"]>[1]>[1]["paseo"];
 
 const CHECK_INTERVAL = 60_000;
+
+/** Counts of skip reasons. A threshold of 1 token shows whether the list carries context sizes. */
+function summary(agents: AgentFacts[]): string {
+  const counts = new Map<string, number>();
+  for (const agent of agents) {
+    const reason = skipBySnapshot(agent, agents, 1) ?? "idle with a known context size";
+    counts.set(reason, (counts.get(reason) ?? 0) + 1);
+  }
+  return `${agents.length} agents; ${[...counts].map(([reason, count]) => `${reason}: ${count}`).join(", ")}`;
+}
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(settingsDefinition);
@@ -34,7 +44,7 @@ export default function contribute(server: PluginServerContext) {
         agents.push(...page.entries.map((entry) => entry.agent));
         cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
       } while (cursor);
-      if (!announced) log(`first check: ${agents.length} agents`);
+      if (!announced) log(`first check: ${summary(agents)}`);
       announced = true;
       return agents;
     },
