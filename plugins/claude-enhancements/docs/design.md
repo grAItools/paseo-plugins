@@ -31,7 +31,6 @@ An agent is compacted when **all** of these hold:
 | status `idle`, no active turn, no pending permission or question, last turn did not fail | snapshot |
 | context at or above the threshold (default 150,000 tokens) | `lastUsage.contextWindowUsedTokens` |
 | background work known and empty (shells, heartbeats) | `backgroundWork.count` of the snapshot |
-| no child agent running | label `paseo.parent-agent-id` of the other agents |
 | no Claude subagent, workflow or background command that has not reported back | transcript |
 | no `CronCreate`, and no `ScheduleWakeup` in the last hour | transcript |
 | the last request **started** 50 to 57 minutes ago | transcript |
@@ -52,11 +51,30 @@ Paseo does not publish Claude subagents, crons and wake-ups as background work, 
   task or cron can be older. If it cannot be read, the agent is skipped.
 - **Re-check.** A refresh of the snapshot is the last wait before sending. `send` interrupts whatever runs, so a turn
   that starts within those milliseconds would be interrupted; there is no SDK option to send only when idle.
+  The same holds for a message that Paseo is delivering at that moment, such as a child's finish report: its turn is
+  interrupted and the report counts as delivered, so the parent may not act on it. The window is normally milliseconds,
+  longer if that delivery first has to reopen the session.
 - **One attempt per user message.** A sent `/compact` blocks another until a later user message or a compaction,
   so a failing one cannot repeat every hour in turns the agent starts by itself. It is kept in memory, so a plugin
   reload inside the window allows one more attempt. At most one `/compact` is sent per check.
 - **Dry run** (the default) goes through all of this, logs `would compact` once per last request in place of sending, and
   blocks no later attempt.
+
+### Agents and their children
+
+- **Claude's own subagents, workflows and background commands** belong to the session of the agent that started them, so
+  an agent waiting for one is left alone. The first `/compact` after a plugin start or a label change reopens the
+  session when the label is on, which can end that work. Whether it survives a plain `/compact` has not been tested.
+- **A parent whose Paseo child is running can be compacted** (since 0.1.1; before, it was skipped). The child has its
+  own session, so a reopen of the parent does not end it, and its finish report queues behind a running turn, so it
+  should not interrupt the compaction (read in Paseo 0.17.4, not run). If the child takes longer than the hour, the
+  parent's cache goes cold. The cost is that the summary can lose detail of what was delegated.
+  A child's permission request and its ordinary messages queue too and wait out the compaction; a message sent as
+  `interrupt` cancels it, and one sent as `steer` should be held until it ends.
+- **A Paseo child agent is left alone.** The first reason was that compacting it might report to its parent again, which
+  would start a turn there. In Paseo 0.17.4's code a finish subscription is removed once "finished" was delivered, so
+  that should not happen, but it has not been run. What remains is a small benefit: many child
+  agents are never used again after a long pause.
 
 ### Limits
 

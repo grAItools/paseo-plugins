@@ -101,6 +101,20 @@ test("one send per tick, a failing agent does not block others, no overlap, noth
   assert.deepEqual(halted.state.sent, []);
 });
 
+test("compacts a parent whose Paseo child runs, and leaves the child alone", async () => {
+  const child = { id: "c", status: "running", labels: { "paseo.parent-agent-id": "a" } };
+  for (const status of ["running", "idle"]) {
+    const sentTo: string[] = [];
+    const t = setup({
+      listAgents: async () => [t.state.agent, { ...t.state.agent, ...child, status }],
+      refresh: async (id) => ({ ...t.state.agent, id }),
+      send: async (id) => void sentTo.push(id),
+    });
+    await t.run(50, 56);
+    assert.deepEqual(sentTo, ["a"]);
+  }
+});
+
 test("skips by the snapshot without reading a transcript", async () => {
   let reads = 0;
   const { state, run } = setup({ readTranscript: async () => { reads++; return { ok: false, reason: "x" }; } });

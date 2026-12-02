@@ -9,7 +9,7 @@ a Claude Code that uses the 1 h prompt cache.
   whether custom values are acceptable. Decide for yourself before turning it on.
 
 ```bash
-paseo plugin install git:grAItools/paseo-plugins:plugins/claude-enhancements --ref claude-enhancements-v0.1.0
+paseo plugin install git:grAItools/paseo-plugins:plugins/claude-enhancements --ref claude-enhancements-v0.1.1
 paseo plugin logs claude-enhancements
 ```
 

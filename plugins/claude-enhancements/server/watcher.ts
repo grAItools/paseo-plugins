@@ -36,12 +36,12 @@ export function createWatcher(deps: WatcherDeps) {
   }
 
   /** True when `/compact` was sent. */
-  async function check(agent: AgentFacts, all: AgentFacts[], settings: CompactionSettings): Promise<boolean> {
+  async function check(agent: AgentFacts, settings: CompactionSettings): Promise<boolean> {
     const skip = (reason: string) => {
       if (!isOutsideWindow(reason)) logOnce(agent.id, `skip: ${reason}`);
       return false;
     };
-    if (skipBySnapshot(agent, all, settings.thresholdTokens)) return false;
+    if (skipBySnapshot(agent, settings.thresholdTokens)) return false;
     const sessionId = agent.runtimeInfo?.sessionId;
     if (!sessionId) return skip("no session ID");
 
@@ -60,7 +60,7 @@ export function createWatcher(deps: WatcherDeps) {
     if (fresh === null || stopped) return false;
     const now = deps.now();
     const late =
-      skipBySnapshot(fresh, all, settings.thresholdTokens) ??
+      skipBySnapshot(fresh, settings.thresholdTokens) ??
       (fresh.lastUserMessageAt !== agent.lastUserMessageAt ? "new message" : null) ??
       skipByTranscript(fresh, facts, attempts.get(agent.id), now);
     if (late) return skip(late);
@@ -97,7 +97,7 @@ export function createWatcher(deps: WatcherDeps) {
           if (stopped) return;
           try {
             // Sending takes a while and makes `all` stale, so the rest waits for the next tick.
-            if (await check(agent, all, settings)) return;
+            if (await check(agent, settings)) return;
           } catch (error) {
             deps.log(`${agent.id} failed: ${String(error)}`);
           }

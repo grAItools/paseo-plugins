@@ -14,7 +14,7 @@ const facts = (change: Partial<TranscriptFacts> = {}): TranscriptFacts => ({
   requestStartedAt: NOW - 52 * MIN, oneHourCache: true, model: "claude-opus-5-5", lastCompactionAt: null,
   compactedSinceResponse: false, unfinishedTasks: 0, scheduledWork: false, ...change,
 });
-const snapshot = (change: Partial<AgentFacts>, others: AgentFacts[] = []) => skipBySnapshot(agent(change), [agent(change), ...others], 150_000);
+const snapshot = (change: Partial<AgentFacts>) => skipBySnapshot(agent(change), 150_000);
 
 test("accepts an idle agent at the threshold", () => assert.equal(snapshot({}), null));
 
@@ -35,13 +35,6 @@ for (const [name, change] of Object.entries<Partial<AgentFacts>>({
   "unknown background work": { backgroundWork: undefined },
 }))
   test(`skips: ${name}`, () => assert.notEqual(snapshot(change), null));
-
-test("skips a parent only while a child runs", () => {
-  const child = (status: string) => agent({ id: "c", status, labels: { [PARENT_LABEL]: "a" } });
-  assert.equal(snapshot({}, [child("running")]), "child agent running");
-  assert.equal(snapshot({}, [child("initializing")]), "child agent running");
-  assert.equal(snapshot({}, [child("idle"), child("closed")]), null);
-});
 
 test("window is 50 minutes up to, not including, 57", () => {
   const age = (minutes: number) => skipByTranscript(agent(), facts({ requestStartedAt: NOW - minutes * MIN }), undefined, NOW);

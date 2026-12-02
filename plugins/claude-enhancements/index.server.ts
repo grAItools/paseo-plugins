@@ -13,7 +13,7 @@ const CHECK_INTERVAL = 60_000;
 function summary(agents: AgentFacts[]): string {
   const counts = new Map<string, number>();
   for (const agent of agents) {
-    const reason = skipBySnapshot(agent, agents, 1) ?? "idle with a known context size";
+    const reason = skipBySnapshot(agent, 1) ?? "idle with a known context size";
     counts.set(reason, (counts.get(reason) ?? 0) + 1);
   }
   return `${agents.length} agents; ${[...counts].map(([reason, count]) => `${reason}: ${count}`).join(", ")}`;
@@ -40,6 +40,7 @@ export default function contribute(server: PluginServerContext) {
       const agents: AgentFacts[] = [];
       let cursor: string | undefined;
       do {
+        // Without the flag the list also hides ordinary agents in background workspaces.
         const page = await paseo!.agents.list({ includeBackground: true, page: { limit: 200, cursor } });
         agents.push(...page.entries.map((entry) => entry.agent));
         cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;

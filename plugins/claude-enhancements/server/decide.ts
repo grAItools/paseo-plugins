@@ -27,8 +27,8 @@ export interface AgentFacts {
 
 export const PARENT_LABEL = "paseo.parent-agent-id";
 
-/** Reason to leave the agent alone, or null. Needs only the snapshots. */
-export function skipBySnapshot(agent: AgentFacts, all: readonly AgentFacts[], thresholdTokens: number): string | null {
+/** Reason to leave the agent alone, or null. Needs only the snapshot. */
+export function skipBySnapshot(agent: AgentFacts, thresholdTokens: number): string | null {
   if (agent.provider !== "claude") return "not Claude Code";
   if (agent.archivedAt) return "archived";
   if (agent.background || agent.internal) return "background agent";
@@ -39,8 +39,6 @@ export function skipBySnapshot(agent: AgentFacts, all: readonly AgentFacts[], th
   if ((agent.lastUsage?.contextWindowUsedTokens ?? 0) < thresholdTokens) return "context below threshold";
   if (agent.backgroundWork === undefined) return "background work unknown";
   if (agent.backgroundWork.count > 0) return "background work";
-  if (all.some((a) => a.labels[PARENT_LABEL] === agent.id && (a.status === "running" || a.status === "initializing")))
-    return "child agent running";
   return null;
 }
 
