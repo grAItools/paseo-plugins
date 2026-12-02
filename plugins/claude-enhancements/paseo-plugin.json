@@ -1,6 +1,6 @@
 {
   "id": "claude-enhancements",
   "name": "Claude enhancements",
-  "description": "Compacts idle Claude Code agents before their prompt cache expires, and can label sessions as Paseo.",
+  "description": "Labels Claude Code sessions as Paseo.",
   "requirements": { "paseo": ">=0.17.4" }
 }

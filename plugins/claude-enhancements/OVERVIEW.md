@@ -1,11 +1,8 @@
-Compacts idle Claude Code agents shortly before their 1 hour prompt cache expires, so that coming back to a long
-chat does not pay for the whole context again. It starts in dry-run mode, which only writes to the plugin log.
+Starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=Paseo`, a truthful name for the client, instead of the `sdk-cli` that
+Claude Code reports by default under Paseo. Users report that `sdk-*` sessions use up the 5-hour window faster;
+Anthropic has not confirmed it, nor said whether custom values are acceptable.
 
-An agent is compacted 50 to 57 minutes after its last request if it has at least 150,000 tokens of context, is idle
-with nothing of its own running or scheduled, and has no question open. Child agents are left alone; a parent can be
-compacted while its child agent runs. The chat is marked as
-finished again when the compaction ends.
+The label is off until you turn it on in the settings screen. Changing it makes Paseo reopen each open session before
+its next prompt, which ends that session's crons and wake-ups. It needs Paseo 0.17.4 or later.
 
-A second switch, off by default, starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=Paseo`.
-
-The plugin reads Claude Code's session transcripts on the daemon machine. It needs Paseo 0.17.4 or later.
+Up to 0.1.1 the plugin also compacted idle agents. 0.2.0 removed that.
