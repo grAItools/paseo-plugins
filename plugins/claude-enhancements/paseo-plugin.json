@@ -1,6 +1,8 @@
 {
   "id": "claude-enhancements",
   "name": "Claude enhancements",
-  "description": "Labels Claude Code sessions as Paseo.",
-  "requirements": { "paseo": ">=0.17.4" }
+  "description": "Labels Claude Code sessions as Paseo, and pauses Claude agents before the usage limit.",
+  "requirements": {
+    "paseo": ">=0.19.3"
+  }
 }

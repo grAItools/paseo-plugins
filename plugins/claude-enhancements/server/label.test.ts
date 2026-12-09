@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { settingsDefinition } from "../shared/settings.ts";
+import { DEFAULT_RESTART_MESSAGE, settingsDefinition } from "../shared/settings.ts";
 import { labelRequest } from "./label.ts";
 
 test("a Claude session gets the label and keeps its other variables and fields", () => {
@@ -16,12 +16,23 @@ test("another provider is left alone", () => {
   assert.equal(labelRequest({ provider: "codex", env: {} }), undefined);
 });
 
-test("the label is off by default", () => {
-  assert.deepEqual(settingsDefinition.schema.parse({}), { labelEnabled: false });
+test("the label and the guard are off by default", () => {
+  assert.deepEqual(settingsDefinition.schema.parse({}), {
+    labelEnabled: false,
+    guardEnabled: false,
+    thresholdMode: "adaptive",
+    fixedThresholdPct: 90,
+    restartEnabled: true,
+    restartMessage: DEFAULT_RESTART_MESSAGE,
+    weeklyRestartBlockPct: 95,
+    compactBeforePause: false,
+    steerNewTurns: true,
+  });
 });
 
-test("settings saved by 0.1.x keep their label choice", () => {
-  const saved = { compactEnabled: true, dryRun: false, thresholdTokens: 150_000, labelEnabled: true };
+test("settings saved by 0.1.x and 0.2.0 keep their label choice", () => {
   assert.equal(settingsDefinition.version, 1);
-  assert.deepEqual(settingsDefinition.schema.parse(saved), { labelEnabled: true });
+  const old = { compactEnabled: true, dryRun: false, thresholdTokens: 150_000, labelEnabled: true };
+  assert.equal(settingsDefinition.schema.parse(old).labelEnabled, true);
+  assert.equal(settingsDefinition.schema.parse({ labelEnabled: true }).guardEnabled, false);
 });

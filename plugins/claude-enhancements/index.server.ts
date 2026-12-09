@@ -1,5 +1,8 @@
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { Guard } from "./server/guard.ts";
 import { labelRequest } from "./server/label.ts";
+import { observeClaudeUsage, paseoPorts } from "./server/paseo-ports.ts";
+import { guardConnectRpc, guardResumeRpc, guardStatusRpc } from "./shared/guard.ts";
 import { settingsDefinition } from "./shared/settings.ts";
 
 export default function contribute(server: PluginServerContext) {
@@ -19,22 +22,79 @@ export default function contribute(server: PluginServerContext) {
       removeLabel = null;
     }
   };
+
+  // The usage guard. Its turn hooks do not reopen sessions; only agent.open.before does.
+  const guard = new Guard({
+    log,
+    notify: (title, body, key) => {
+      void server.notifications.send({ title, body, key }).catch((error) => log(`notification failed: ${String(error)}`));
+    },
+  });
+  let releaseUsage: (() => void) | null = null;
   let stopped = false;
+  // The server context has no Paseo client of its own; hooks and calls get the plugin's one client,
+  // which lives as long as the plugin process (Paseo 0.19.3), so the first one is kept. Each app
+  // calls guard.connect as it loads, and every turn boundary of any agent also hands it over.
+  const connect = ({ paseo }: PluginHandlerContext) => {
+    if (stopped || guard.connected) return;
+    void guard.connect(paseoPorts(paseo));
+    releaseUsage = observeClaudeUsage(
+      paseo,
+      (key, reading) => void guard.onReport(key, reading),
+      (error) => log(`usage events failed: ${String(error)}`),
+    );
+  };
+  // Added in the delayed start below, like the label hook, so the daemon does not miss them.
+  const turnHooks: (() => void)[] = [];
+  const addTurnHooks = () => {
+    turnHooks.push(
+      server.addHook("agent.turn.before", async ({ agent }, context) => {
+        connect(context);
+        void guard.onTurnBefore(agent);
+      }),
+      server.addHook("agent.turn.after", async ({ agent, outcome }, context) => {
+        connect(context);
+        void guard.onTurnAfter(agent, outcome.kind === "failed" ? outcome.error : null);
+      }),
+    );
+  };
+  server.handle(guardConnectRpc, async (_input, context) => {
+    connect(context);
+    return { connected: guard.connected };
+  });
+  server.handle(guardStatusRpc, async (_input, context) => {
+    connect(context);
+    return guard.status();
+  });
+  server.handle(guardResumeRpc, async (_input, context) => {
+    connect(context);
+    const { agents, done } = guard.resume();
+    void done.catch((error) => log(`resume failed: ${String(error)}`));
+    return { restarting: agents };
+  });
+  const tick = setInterval(() => void guard.tick(), 60_000);
+
   const apply = (state: Awaited<ReturnType<typeof settings.read>>) => {
     if (stopped) return;
-    if (state.status === "ready") applyLabel(state.values.labelEnabled);
-    else log(`settings invalid: ${state.error}`);
+    if (state.status === "ready") {
+      applyLabel(state.values.labelEnabled);
+      void guard.configure(state.values);
+    } else log(`settings invalid: ${state.error}`);
   };
   const unsubscribe = settings.subscribe(apply);
   // A hook added while the plugin is still loading can be missed by the daemon, hence the delay.
   const start = setTimeout(() => {
+    if (!stopped) addTurnHooks();
     settings.read().then(apply, (error) => log(`settings unreadable: ${String(error)}`));
   }, 2_000);
 
   return () => {
     stopped = true;
     clearTimeout(start);
+    clearInterval(tick);
     unsubscribe();
     removeLabel?.();
+    for (const remove of turnHooks) remove();
+    releaseUsage?.();
   };
 }

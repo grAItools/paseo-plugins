@@ -4,7 +4,7 @@ Plugins for [Paseo](https://paseo.sh).
 
 | Plugin | What it does |
 |---|---|
-| [claude-enhancements](plugins/claude-enhancements) | Can label Claude Code sessions as Paseo |
+| [claude-enhancements](plugins/claude-enhancements) | Can label Claude Code sessions as Paseo, and pause Claude agents before the usage limit |
 
 ## Install
 
