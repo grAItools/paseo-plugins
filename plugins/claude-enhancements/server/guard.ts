@@ -554,7 +554,9 @@ export class Guard {
       const window = reading.windows[id];
       if (!window || window.resetsAt <= now) continue;
       const rate = burnRate(this.history[id], window, WINDOW_MS[id], now);
-      const decision = decide(window, rate, now - reading.at, Math.max(1, this.runningAgents), this.threshold(), now);
+      // Counted with the agents about to restart, whose margin applies once they run.
+      const agents = Math.max(1, this.runningAgents + this.marked.size);
+      const decision = decide(window, rate, now - reading.at, agents, this.threshold(), now);
       if (window.usedPct >= decision.thresholdPct) this.resumed.set(id, window.resetsAt);
     }
   }
