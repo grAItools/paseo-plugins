@@ -14,18 +14,22 @@ values are acceptable. Decide for yourself before turning it on.
 **Usage guard**: asks the running Claude agents to wrap up before the 5-hour or weekly usage limit, and restarts them
 once the window has reset.
 
-- It reads the Claude usage that Paseo already tracks, which the agents' own responses keep current. Only when those
-  go quiet for five minutes does it ask Paseo's cache, which refreshes at most every five minutes, as the Usage panel
-  does. It never sends anything to an agent just to measure.
+- It reads the Claude usage that Paseo already tracks. Claude Code reports it once per query of each agent, so during
+  long turns the guard asks Paseo's cache when its reading is five minutes old. The cache refetches the usage endpoint
+  at most every five minutes, as the Usage panel does: while agents run, the guard costs at most one usage request every
+  five minutes. It never sends anything to an agent just to measure.
 - By default the threshold adapts: it keeps in reserve what the running agents burn while they finish their step, plus a
   margin that grows with their number, and does nothing when the window resets before it would run out. A fixed
   percentage is an option.
 - Only agents in a turn get the wrap-up message, as a steer into that turn. Idle agents are left alone, because a
-  message would start a turn. While paused, turns that start anyway (your prompts, crons, wake-ups) get it too, unless
-  you turn that off.
+  message would start a turn. An agent waiting for your approval is asked only once you have answered, since the
+  message would deny the request. While paused, turns that start anyway (your prompts, crons, wake-ups) get it too,
+  unless you turn that off.
 - After the reset, each paused agent gets the restart message, 30 s apart, unless the weekly window is nearly full
-  (95% by default). An agent that hit the limit anyway is restarted too. "Resume now" in the settings screen ends the
-  pause early.
+  (95% by default). An agent that hit the limit anyway is restarted too. Agents not restarted wait for "Resume now" in
+  the settings screen, which also ends a pause early; after it, the guard does not pause again before that reset unless
+  the window is used up.
+- If Paseo restarts during a pause, the restart happens once a Paseo app is open, or an agent's turn starts or ends.
 - A turn that another plugin starts during the pause, such as a compaction by Auto Compact for Claude, is asked to wrap
   up and is restarted after the reset like the others. Turn off "Wrap up new turns while paused" to let such turns run.
 - Optionally, it sends `/compact` to a paused agent while its cache is warm, when the reset is more than an hour away.

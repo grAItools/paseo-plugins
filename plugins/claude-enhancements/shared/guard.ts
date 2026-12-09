@@ -12,7 +12,7 @@ const WindowStatus = z.object({
 
 export const GuardStatus = z.object({
   enabled: z.boolean(),
-  /** Null until a hook or a call from the app has given the plugin its Paseo client. */
+  /** False until a hook or a call from the app has given the plugin its Paseo client. */
   connected: z.boolean(),
   readingAt: z.string().nullable(),
   runningAgents: z.number(),

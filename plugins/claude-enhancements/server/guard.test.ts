@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { settingsDefinition } from "../shared/settings.ts";
-import { Guard, type GuardAgent, type GuardPorts, isLimitFailure, MARKER_KEY, type Marker, readMarker } from "./guard.ts";
+import { Guard, type GuardAgent, type GuardPorts, limitKind, MARKER_KEY, type Marker, readMarker } from "./guard.ts";
 import type { Reading } from "./usage.ts";
 
 const MIN = 60_000;
@@ -19,11 +19,15 @@ function setup(overrides: Record<string, unknown> = {}, agents?: GuardAgent[]) {
     sent: [] as { agentId: string; text: string; behavior: string }[],
     notes: [] as string[],
     usage: new Map<string, Reading>(),
+    polls: 0,
     slept: 0,
   };
   const ports: GuardPorts = {
     listAgents: async () => world.agents.map((agent) => ({ ...agent })),
-    readUsage: async () => world.usage,
+    readUsage: async () => {
+      world.polls++;
+      return world.usage;
+    },
     send: async (agentId, text, behavior) => void world.sent.push({ agentId, text, behavior }),
     setMarker: async (agentId, marker) => {
       const agent = world.agents.find((candidate) => candidate.id === agentId)!;
@@ -43,7 +47,11 @@ function setup(overrides: Record<string, unknown> = {}, agents?: GuardAgent[]) {
   const status = (id: string, value: string) => {
     world.agents.find((agent) => agent.id === id)!.status = value;
   };
-  return { guard, ports, world, clock, settings, marker, status };
+  /** What Paseo's cache returns after the reset: a new 5-hour window, and the weekly one. */
+  const afterReset = (weekly = 10) => {
+    world.usage = new Map([["Claude", reading(clock.now, 1, clock.now + 5 * 60 * MIN, weekly)]]);
+  };
+  return { guard, ports, world, clock, settings, marker, status, afterReset };
 }
 
 function reading(at: number, fiveHour: number, resetsAt: number, weekly = 10): Reading {
@@ -57,7 +65,7 @@ function reading(at: number, fiveHour: number, resetsAt: number, weekly = 10): R
 }
 
 test("only running Claude agents are asked to wrap up, then restarted after the reset", async () => {
-  const { guard, ports, world, clock, settings, marker, status } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  const { guard, ports, world, clock, settings, marker, status, afterReset } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
   await guard.configure(settings);
   await guard.connect(ports);
   const resetsAt = START + 60 * MIN;
@@ -96,6 +104,7 @@ test("only running Claude agents are asked to wrap up, then restarted after the 
   assert.equal(world.sent.length, 0);
 
   clock.now = resetsAt + MIN;
+  afterReset();
   await guard.tick();
   assert.deepEqual(
     world.sent.map(({ agentId, behavior }) => [agentId, behavior]),
@@ -116,7 +125,7 @@ test("only running Claude agents are asked to wrap up, then restarted after the 
 });
 
 test("an agent resumed by someone else during the pause is not restarted again", async () => {
-  const { guard, ports, world, clock, settings, marker, status } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  const { guard, ports, world, clock, settings, marker, status, afterReset } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
   await guard.configure(settings);
   await guard.connect(ports);
   const resetsAt = START + 60 * MIN;
@@ -132,12 +141,13 @@ test("an agent resumed by someone else during the pause is not restarted again",
   assert.equal(marker("a"), null);
   world.sent = [];
   clock.now = resetsAt + 2 * MIN;
+  afterReset();
   await guard.tick();
   assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["b"]);
 });
 
 test("a nearly full weekly window blocks the restart; Resume now overrides it", async () => {
-  const { guard, ports, world, clock, settings, status } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  const { guard, ports, world, clock, settings, status, marker, afterReset } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
   await guard.configure(settings);
   await guard.connect(ports);
   const resetsAt = START + 60 * MIN;
@@ -146,10 +156,12 @@ test("a nearly full weekly window blocks the restart; Resume now overrides it", 
   status("b", "idle");
   world.sent = [];
   clock.now = resetsAt + 2 * MIN;
+  afterReset(96);
   await guard.tick();
   assert.equal(world.sent.length, 0);
   assert.ok(world.notes.includes("Claude agents not restarted"));
   assert.equal(guard.status().pausedAgents, 2);
+  assert.equal(marker("a")?.phase, "held");
 
   const resume = guard.resume();
   assert.equal(resume.agents, 2);
@@ -250,7 +262,7 @@ test("switched off, the guard does nothing and clears its markers", async () => 
 });
 
 test("one agent that cannot be reached does not stop the pause or the restart of the others", async () => {
-  const { guard, ports, world, clock, settings, marker, status } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  const { guard, ports, world, clock, settings, marker, status, afterReset } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
   const send = ports.send;
   ports.send = async (agentId, text, behavior) => {
     if (agentId === "a") throw new Error("agent gone");
@@ -265,9 +277,12 @@ test("one agent that cannot be reached does not stop the pause or the restart of
   status("b", "idle");
   world.sent = [];
   clock.now = START + 62 * MIN;
+  afterReset();
   await guard.tick();
   assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["b"]);
-  assert.equal(marker("a"), null);
+  // Its restart failed: kept for "Resume now".
+  assert.equal(marker("a")?.phase, "held");
+  assert.equal(marker("b"), null);
 });
 
 test("a turn that ends with the window used up starts the pause, whatever it reported", async () => {
@@ -283,13 +298,15 @@ test("a turn that ends with the window used up starts the pause, whatever it rep
   assert.equal(guard.status().pause?.windowId, "five_hour");
 });
 
-test("limit failures are told apart from billing and context errors", () => {
-  assert.equal(isLimitFailure({ message: "You've hit your limit · resets 5pm (Europe/Madrid)" }), true);
-  assert.equal(isLimitFailure({ message: "boom", code: "rate_limit_error" }), true);
-  assert.equal(isLimitFailure({ message: "Prompt is too long", code: "context_length_exceeded" }), false);
-  assert.equal(isLimitFailure({ message: "Your credit balance is too low", code: "rate_limit_error" }), false);
-  assert.equal(isLimitFailure({ message: "Connection reset" }), false);
-  assert.equal(isLimitFailure(null), false);
+test("limit failures are told apart from rate limits, billing and context errors", () => {
+  assert.equal(limitKind({ message: "You've hit your limit · resets 5pm (Europe/Madrid)" }), "plan");
+  assert.equal(limitKind({ message: "Claude AI usage limit reached|1765300000" }), "plan");
+  assert.equal(limitKind({ message: "boom", code: "rate_limit_error" }), "rate");
+  assert.equal(limitKind({ message: 'API Error: 429 {"type":"error","error":{"type":"rate_limit_error"}}' }), "rate");
+  assert.equal(limitKind({ message: "Prompt is too long", code: "context_length_exceeded" }), null);
+  assert.equal(limitKind({ message: "Your credit balance is too low", code: "rate_limit_error" }), null);
+  assert.equal(limitKind({ message: "Connection reset" }), null);
+  assert.equal(limitKind(null), null);
 });
 
 test("a turn started by the wrap-up message itself is not asked again", async () => {
@@ -319,5 +336,191 @@ test("a failed or empty poll keeps the last reading, and no reading at all warns
   };
   await guard.tick();
   assert.equal(guard.status().windows[0]?.usedPct, 50);
+  assert.equal(guard.status().note, null);
+});
+
+test("Resume now during a pause is not undone by the next reading; a used-up window still pauses", async () => {
+  const { guard, ports, world, clock, settings, status } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  await guard.configure(settings);
+  await guard.connect(ports);
+  const resetsAt = START + 120 * MIN;
+  await guard.onReport("Claude", reading(START, 91, resetsAt));
+  status("a", "idle");
+  status("b", "idle");
+  await guard.onTurnAfter({ id: "a", provider: "claude" }, null);
+  await guard.onTurnAfter({ id: "b", provider: "claude" }, null);
+  world.sent = [];
+  assert.equal(await guard.resume().done, 2);
+  assert.equal(guard.status().pause, null);
+  status("a", "running");
+  status("b", "running");
+  world.sent = [];
+  clock.now = START + 2 * MIN;
+  await guard.onReport("Claude", reading(clock.now, 93, resetsAt));
+  await guard.tick();
+  assert.equal(world.sent.length, 0);
+  assert.equal(guard.status().pause, null);
+
+  // The window runs out anyway: the agent that hit it is paused, the other asked to wrap up.
+  await guard.onReport("Claude", reading(clock.now, 99.7, resetsAt));
+  status("a", "idle");
+  await guard.onTurnAfter({ id: "a", provider: "claude" }, null);
+  assert.equal(guard.status().pause?.windowId, "five_hour");
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["b"]);
+});
+
+test("agents held after a pause without restart are not restarted at a later reset", async () => {
+  const { guard, ports, world, clock, settings, status, marker, afterReset } = setup({
+    thresholdMode: "fixed",
+    fixedThresholdPct: 90,
+    restartEnabled: false,
+  });
+  await guard.configure(settings);
+  await guard.connect(ports);
+  await guard.onReport("Claude", reading(START, 95, START + 60 * MIN));
+  status("a", "idle");
+  status("b", "idle");
+  await guard.onTurnAfter({ id: "b", provider: "claude" }, null);
+  clock.now = START + 62 * MIN;
+  await guard.tick();
+  assert.equal(marker("b")?.phase, "held");
+
+  // Days later, restart is on, and another pause catches only "a".
+  await guard.configure({ ...settings, restartEnabled: true });
+  clock.now = START + 3 * 24 * 60 * MIN;
+  const resetsAt = clock.now + 60 * MIN;
+  status("a", "running");
+  await guard.onReport("Claude", reading(clock.now, 95, resetsAt));
+  status("a", "idle");
+  await guard.onTurnAfter({ id: "a", provider: "claude" }, null);
+  world.sent = [];
+  clock.now = resetsAt + MIN;
+  afterReset();
+  await guard.tick();
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["a"]);
+  assert.equal(marker("b")?.phase, "held");
+});
+
+test("a pause whose reset passed while the plugin was down restarts its agents at the next tick", async () => {
+  const resetsAt = new Date(START - 30 * MIN).toISOString();
+  const { guard, ports, world, settings, marker, afterReset } = setup({}, [
+    { id: "a", provider: "claude", status: "idle", metadata: { [MARKER_KEY]: { windowId: "five_hour", resetsAt, phase: "paused" } } },
+    { id: "h", provider: "claude", status: "idle", metadata: { [MARKER_KEY]: { windowId: "five_hour", resetsAt, phase: "held" } } },
+  ]);
+  await guard.configure(settings);
+  await guard.connect(ports);
+  afterReset();
+  await guard.tick();
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["a"]);
+  assert.equal(marker("a"), null);
+  assert.equal(marker("h")?.phase, "held");
+});
+
+test("after a plugin restart the weekly window is read before the restart, and unknown usage waits", async () => {
+  const resetsAt = new Date(START - 5 * MIN).toISOString();
+  const { guard, ports, world, clock, settings, afterReset } = setup({}, [
+    { id: "a", provider: "claude", status: "idle", metadata: { [MARKER_KEY]: { windowId: "five_hour", resetsAt, phase: "paused" } } },
+  ]);
+  await guard.configure(settings);
+  await guard.connect(ports);
+  // Paseo's cache has nothing yet: the restart waits and says so.
+  await guard.tick();
+  assert.equal(world.sent.length, 0);
+  assert.deepEqual(world.notes, ["Claude agents not restarted yet"]);
+  assert.ok(guard.status().pause);
+  // The next poll says the weekly window is 97% full: blocked.
+  clock.now = START + 5 * MIN;
+  afterReset(97);
+  await guard.tick();
+  assert.equal(world.sent.length, 0);
+  assert.ok(world.notes.includes("Claude agents not restarted"));
+  assert.equal(world.polls, 2);
+});
+
+test("an agent waiting for a permission is steered only once the permission is answered", async () => {
+  const { guard, ports, world, clock, settings, marker } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  world.agents.find((agent) => agent.id === "b")!.awaitingPermission = true;
+  await guard.configure(settings);
+  await guard.connect(ports);
+  await guard.onReport("Claude", reading(START, 95, START + 60 * MIN));
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["a"]);
+  assert.equal(marker("b")?.phase, "stopping");
+  clock.now = START + MIN;
+  await guard.tick();
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["a"]);
+  world.agents.find((agent) => agent.id === "b")!.awaitingPermission = false;
+  clock.now = START + 2 * MIN;
+  await guard.tick();
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["a", "b"]);
+});
+
+test("a bare rate limit pauses only when a window is used up", async () => {
+  const { guard, ports, world, settings, status } = setup();
+  await guard.configure(settings);
+  await guard.connect(ports);
+  await guard.onReport("Claude", reading(START, 40, START + 200 * MIN, 91));
+  status("a", "idle");
+  await guard.onTurnAfter({ id: "a", provider: "claude" }, { message: "API Error: 429 rate_limit_error" });
+  assert.equal(guard.status().pause, null);
+  assert.equal(world.sent.length, 0);
+  // The plan's own message, with the weekly window at 91%, does.
+  await guard.onTurnAfter({ id: "a", provider: "claude" }, { message: "You've hit your limit · resets Monday" });
+  assert.equal(guard.status().pause?.windowId, "weekly");
+});
+
+test("the agent whose turn just ended is not asked to wrap up, even if still listed as running", async () => {
+  const { guard, ports, world, clock, settings, marker, status } = setup();
+  await guard.configure(settings);
+  await guard.connect(ports);
+  // Read while nothing runs, so the reading alone pauses no one.
+  status("a", "idle");
+  status("b", "idle");
+  await guard.onReport("Claude", reading(START, 99.7, START + 30 * MIN));
+  assert.equal(guard.status().pause, null);
+  status("a", "running");
+  status("b", "running");
+  clock.now = START + MIN;
+  await guard.onTurnAfter({ id: "a", provider: "claude" }, null);
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["b"]);
+  assert.equal(marker("a")?.phase, "paused");
+});
+
+test("an agent resumed in the last minutes before the reset is not prompted again", async () => {
+  const { guard, ports, world, clock, settings, marker, status, afterReset } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  await guard.configure(settings);
+  await guard.connect(ports);
+  const resetsAt = START + 60 * MIN;
+  await guard.onReport("Claude", reading(START, 95, resetsAt));
+  status("a", "idle");
+  status("b", "idle");
+  await guard.onTurnAfter({ id: "a", provider: "claude" }, null);
+  await guard.onTurnAfter({ id: "b", provider: "claude" }, null);
+  clock.now = resetsAt - MIN;
+  await guard.onTurnBefore({ id: "a", provider: "claude" });
+  assert.equal(marker("a"), null);
+  world.sent = [];
+  clock.now = resetsAt + MIN;
+  afterReset();
+  await guard.tick();
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["b"]);
+});
+
+test("with two logins, a login whose pushes stopped is refreshed by a poll before it goes stale", async () => {
+  const { guard, ports, world, clock, settings } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  await guard.configure(settings);
+  await guard.connect(ports);
+  await guard.onReport("Claude (one)", reading(START, 40, START + 200 * MIN));
+  await guard.onReport("Claude (two)", reading(START, 30, START + 200 * MIN));
+  world.usage = new Map([
+    ["Claude (one)", reading(START + 6 * MIN, 41, START + 200 * MIN)],
+    ["Claude (two)", reading(START + 6 * MIN, 31, START + 200 * MIN)],
+  ]);
+  clock.now = START + 6 * MIN;
+  await guard.onReport("Claude (one)", reading(clock.now, 41, START + 200 * MIN));
+  await guard.tick();
+  assert.equal(world.polls, 1);
+  clock.now = START + 16 * MIN;
+  await guard.onReport("Claude (one)", reading(clock.now, 42, START + 200 * MIN));
+  await guard.tick();
   assert.equal(guard.status().note, null);
 });

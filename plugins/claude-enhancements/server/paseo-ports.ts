@@ -22,7 +22,13 @@ export function paseoPorts(paseo: PaseoApi, now: () => number = Date.now): Guard
         const page = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200, cursor } });
         for (const { agent } of page.entries) {
           if (agent.archivedAt) continue;
-          agents.push({ id: agent.id, provider: agent.provider, status: agent.status, metadata: agent.metadata ?? {} });
+          agents.push({
+            id: agent.id,
+            provider: agent.provider,
+            status: agent.status,
+            metadata: agent.metadata ?? {},
+            awaitingPermission: (agent.pendingPermissions?.length ?? 0) > 0,
+          });
         }
         cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
       } while (cursor);
@@ -68,8 +74,8 @@ const UsageReportChanged = z.object({
 });
 
 /**
- * Claude usage reports as Paseo updates them: after a fetch, and from the rate-limit event of each
- * running Claude agent's responses. Returns the release.
+ * Claude usage reports as Paseo pushes them: from the rate-limit event that Claude Code sends once
+ * per query of each running Claude agent. Paseo's own fetches are not pushed. Returns the release.
  */
 export function observeClaudeUsage(
   paseo: PaseoApi,

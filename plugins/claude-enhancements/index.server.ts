@@ -30,19 +30,31 @@ export default function contribute(server: PluginServerContext) {
       void server.notifications.send({ title, body, key }).catch((error) => log(`notification failed: ${String(error)}`));
     },
   });
+  let client: PluginHandlerContext["paseo"] | null = null;
   let releaseUsage: (() => void) | null = null;
   let stopped = false;
+  // Usage events only while the guard is on: with a listener, Paseo does more work per event.
+  const syncUsage = () => {
+    if (stopped || !client || guard.enabled === (releaseUsage !== null)) return;
+    if (guard.enabled) {
+      releaseUsage = observeClaudeUsage(
+        client,
+        (key, reading) => void guard.onReport(key, reading),
+        (error) => log(`usage events failed: ${String(error)}`),
+      );
+    } else {
+      releaseUsage?.();
+      releaseUsage = null;
+    }
+  };
   // The server context has no Paseo client of its own; hooks and calls get the plugin's one client,
   // which lives as long as the plugin process (Paseo 0.19.3), so the first one is kept. Each app
   // calls guard.connect as it loads, and every turn boundary of any agent also hands it over.
   const connect = ({ paseo }: PluginHandlerContext) => {
-    if (stopped || guard.connected) return;
+    if (stopped || client) return;
+    client = paseo;
     void guard.connect(paseoPorts(paseo));
-    releaseUsage = observeClaudeUsage(
-      paseo,
-      (key, reading) => void guard.onReport(key, reading),
-      (error) => log(`usage events failed: ${String(error)}`),
-    );
+    syncUsage();
   };
   // Added in the delayed start below, like the label hook, so the daemon does not miss them.
   const turnHooks: (() => void)[] = [];
@@ -79,6 +91,7 @@ export default function contribute(server: PluginServerContext) {
     if (state.status === "ready") {
       applyLabel(state.values.labelEnabled);
       void guard.configure(state.values);
+      syncUsage();
     } else log(`settings invalid: ${state.error}`);
   };
   const unsubscribe = settings.subscribe(apply);
@@ -90,6 +103,7 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     stopped = true;
+    guard.dispose();
     clearTimeout(start);
     clearInterval(tick);
     unsubscribe();

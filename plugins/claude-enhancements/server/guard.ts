@@ -20,8 +20,11 @@ export interface Marker {
   windowId: WindowId;
   /** ISO time of the reset the agent waits for. */
   resetsAt: string;
-  /** stopping: asked to wrap up; compacting: /compact sent; paused: its turn has ended. */
-  phase: "stopping" | "compacting" | "paused";
+  /**
+   * stopping: asked to wrap up; compacting: /compact sent; paused: its turn has ended; held: the
+   * pause ended without a restart, so only "Resume now" or the agent's own next turn clears it.
+   */
+  phase: "stopping" | "compacting" | "paused" | "held";
 }
 
 export interface GuardAgent {
@@ -29,6 +32,8 @@ export interface GuardAgent {
   provider: string;
   status: string;
   metadata: Record<string, unknown>;
+  /** A permission request waits for the user; a steer now would deny it. */
+  awaitingPermission?: boolean;
 }
 
 /** What the guard needs from Paseo; index.server.ts adapts the SDK to it. */
@@ -49,14 +54,19 @@ export interface GuardOptions {
 }
 
 const MINUTE = 60_000;
-/** Without a pushed reading for this long while agents run, the guard asks Paseo's cache. */
+/** A reading this old, while agents run or a restart is due, makes the guard ask Paseo's cache. */
 const POLL_AFTER_MS = 5 * MINUTE;
 /** The longest prompt cache Claude Code uses; a longer pause makes compaction worth it. */
 const CACHE_TTL_MS = 60 * MINUTE;
 const RESTART_SPACING_MS = 30_000;
-/** How a failed Claude turn names a renewable limit; billing and context errors are not one. */
-const LIMIT_TEXT = /you(?:'|’)?ve (?:hit|reached) your .{0,20}limit|usage limit (?:has been )?(?:reached|exceeded)|(?:rate|usage)_limit_(?:error|exceeded|reached)/i;
-const LIMIT_CODES = new Set(["rate_limit", "rate_limit_error", "rate_limit_exceeded", "usage_limit_reached", "usage_limit_exceeded"]);
+/** How a failed Claude turn names the plan's usage limit. */
+const PLAN_LIMIT_TEXT = /you(?:'|’)?ve (?:hit|reached) your .{0,20}limit|usage limit (?:has been )?(?:reached|exceeded)|usage_limit_(?:exceeded|reached)/i;
+const PLAN_LIMIT_CODES = new Set(["usage_limit_reached", "usage_limit_exceeded"]);
+/** An API rate limit (a 429 after Claude Code's retries): it may be the plan's limit, or a passing one. */
+const RATE_LIMIT_TEXT = /rate_limit_(?:error|exceeded)/i;
+const RATE_LIMIT_CODES = new Set(["rate_limit", "rate_limit_error", "rate_limit_exceeded"]);
+/** Billing and context errors are no renewable limit, whatever code they come with. */
+const NOT_A_LIMIT = /insufficient[_ ]quota|credit[_ ]balance|billing|context[_ ]length|prompt is too long/i;
 /** A window this full when a turn ends means the limit ended it, whatever the turn reported. */
 const EXHAUSTED_PCT = 99.5;
 /** A turn that starts this soon after a wrap-up message was most likely started by that message. */
@@ -67,10 +77,13 @@ export interface TurnFailure {
   code?: string;
 }
 
-export function isLimitFailure(failure: TurnFailure | null): boolean {
-  if (!failure) return false;
-  if (/insufficient[_ ]quota|credit[_ ]balance|billing|context[_ ]length|prompt is too long/i.test(`${failure.code ?? ""} ${failure.message}`)) return false;
-  return LIMIT_CODES.has(failure.code?.toLowerCase() ?? "") || LIMIT_TEXT.test(failure.message);
+export function limitKind(failure: TurnFailure | null): "plan" | "rate" | null {
+  if (!failure) return null;
+  if (NOT_A_LIMIT.test(`${failure.code ?? ""} ${failure.message}`)) return null;
+  const code = failure.code?.toLowerCase() ?? "";
+  if (PLAN_LIMIT_CODES.has(code) || PLAN_LIMIT_TEXT.test(failure.message)) return "plan";
+  if (RATE_LIMIT_CODES.has(code) || RATE_LIMIT_TEXT.test(failure.message)) return "rate";
+  return null;
 }
 
 /** Paseo's Claude provider, bare or with its model ("claude/claude-opus-5-5"). */
@@ -83,7 +96,7 @@ export function readMarker(metadata: Record<string, unknown> | null | undefined)
   if (!value || typeof value !== "object") return null;
   const { windowId, resetsAt, phase } = value as Record<string, unknown>;
   if ((windowId !== "five_hour" && windowId !== "weekly") || typeof resetsAt !== "string") return null;
-  if (phase !== "stopping" && phase !== "compacting" && phase !== "paused") return null;
+  if (phase !== "stopping" && phase !== "compacting" && phase !== "paused" && phase !== "held") return null;
   return { windowId, resetsAt, phase };
 }
 
@@ -101,7 +114,7 @@ export class Guard {
   private ports: GuardPorts | null = null;
   private settings: Settings | null = null;
   private readings = new Map<string, Reading>();
-  private lastReadingAt = 0;
+  private lastPollAt = 0;
   private history: Record<WindowId, Sample[]> = { five_hour: [], weekly: [] };
   private historyResetsAt: Record<WindowId, number | null> = { five_hour: null, weekly: null };
   private pause: { windowId: WindowId; resetsAt: number; since: number } | null = null;
@@ -111,6 +124,11 @@ export class Guard {
   private ownTurns = new Set<string>();
   /** When each agent last got the wrap-up message. */
   private steeredAt = new Map<string, number>();
+  /** Running agents marked for the pause but not yet steered, because a permission request waits. */
+  private deferred = new Set<string>();
+  /** Windows the user resumed by hand: no new pause for them until that reset (in memory only). */
+  private resumed = new Map<WindowId, number>();
+  private stopped = false;
   private runningAgents = 0;
   private countedAt = 0;
   private note: string | null = null;
@@ -170,19 +188,27 @@ export class Guard {
     return this.ports !== null;
   }
 
+  /** The plugin stops: a restart in progress ends, and the markers left pick it up at the next start. */
+  dispose(): void {
+    this.stopped = true;
+  }
+
   /** Rebuilds the pause from the agents' markers after a plugin start or a switch-on. */
   private async restore(): Promise<void> {
     if (!this.ports) return;
     this.marked.clear();
+    this.deferred.clear();
     let latest: Marker | null = null;
     for (const agent of await this.ports.listAgents()) {
       const marker = readMarker(agent.metadata);
       if (!marker) continue;
       this.marked.set(agent.id, marker);
+      if (marker.phase === "held") continue;
       if (!latest || Date.parse(marker.resetsAt) > Date.parse(latest.resetsAt)) latest = marker;
     }
-    // Markers of a past reset stay for "Resume now"; only a future reset is still a pause.
-    if (latest && Date.parse(latest.resetsAt) > this.now()) {
+    // A pause whose reset passed while the plugin was down is due: the next tick lifts it.
+    // Held markers wait for "Resume now".
+    if (latest) {
       this.pause = { windowId: latest.windowId, resetsAt: Date.parse(latest.resetsAt), since: this.now() };
       this.options.log(`guard restored a pause of ${this.marked.size} agents until ${latest.resetsAt}`);
     }
@@ -191,12 +217,14 @@ export class Guard {
   /** Switched off: no pause, and no marker left to restart from later. */
   private async forget(): Promise<void> {
     this.pause = null;
+    this.deferred.clear();
+    this.resumed.clear();
     const ids = [...this.marked.keys()];
     this.marked.clear();
     for (const id of ids) await this.attempt(`clearing ${id}`, async () => this.ports?.setMarker(id, null));
   }
 
-  /** A report Paseo pushed, from a fetch or from a running agent's rate-limit event. */
+  /** A report Paseo pushed, from a running Claude agent's rate-limit event (once per query). */
   onReport(key: string, reading: Reading | null): Promise<void> {
     if (!reading) return Promise.resolve();
     if (!this.readings.has(key)) {
@@ -212,7 +240,6 @@ export class Guard {
   private accept(): void {
     const reading = this.reading();
     if (!reading) return;
-    this.lastReadingAt = this.now();
     for (const id of WINDOW_IDS) {
       const window = reading.windows[id];
       if (!window) continue;
@@ -228,6 +255,26 @@ export class Guard {
     return fullest([...this.readings.values()]);
   }
 
+  /**
+   * Asks Paseo's cache when the reading is 5 minutes old, at most every 5 minutes. A login whose
+   * pushes stopped ages the merged reading too, so this also refreshes it. A failed or empty poll
+   * (Paseo backs off after a 429) keeps the last reading, which ages until the guard warns.
+   */
+  private async poll(): Promise<void> {
+    const now = this.now();
+    const reading = this.reading();
+    if ((reading && now - reading.at < POLL_AFTER_MS) || now - this.lastPollAt < POLL_AFTER_MS) return;
+    this.lastPollAt = now;
+    let polled = new Map<string, Reading>();
+    await this.attempt("reading usage", async () => {
+      polled = await this.ports!.readUsage();
+    });
+    if (polled.size) {
+      this.readings = polled;
+      this.accept();
+    }
+  }
+
   /** Once a minute from index.server.ts. */
   tick(): Promise<void> {
     if (!this.enabled || !this.ports) return Promise.resolve();
@@ -236,34 +283,40 @@ export class Guard {
         await this.lift(false);
         return;
       }
-      const running = await this.countRunning();
-      if (running > 0 && this.now() - this.lastReadingAt >= POLL_AFTER_MS) {
-        // A failed or empty poll (Paseo backs off after a 429) keeps the last reading, which ages
-        // until the guard warns instead of acting on it.
-        let polled = new Map<string, Reading>();
-        await this.attempt("reading usage", async () => {
-          polled = await this.ports!.readUsage();
-        });
-        if (polled.size) {
-          this.readings = polled;
-          this.accept();
-        }
-      }
-      await this.evaluate(running);
+      const agents = await this.listRunning();
+      if (this.pausing()) await this.stopDeferred(agents);
+      if (agents.length > 0) await this.poll();
+      await this.evaluate(agents.length);
     });
   }
 
-  private async countRunning(): Promise<number> {
-    const agents = await this.ports!.listAgents();
-    this.runningAgents = agents.filter((agent) => isClaude(agent.provider) && agent.status === "running").length;
+  /** The running Claude agents; also counts them for evaluate() and status(). */
+  private async listRunning(): Promise<GuardAgent[]> {
+    const agents = (await this.ports!.listAgents()).filter(
+      (agent) => isClaude(agent.provider) && agent.status === "running",
+    );
+    this.runningAgents = agents.length;
     this.countedAt = this.now();
-    return this.runningAgents;
+    return agents;
+  }
+
+  /** Steers the agents whose permission request is now answered; those whose turn ended need nothing. */
+  private async stopDeferred(running: GuardAgent[]): Promise<void> {
+    if (!this.deferred.size) return;
+    const byId = new Map(running.map((agent) => [agent.id, agent]));
+    for (const id of [...this.deferred]) {
+      const agent = byId.get(id);
+      if (agent?.awaitingPermission) continue;
+      this.deferred.delete(id);
+      if (agent) await this.attempt(`stopping ${id}`, () => this.stop(id));
+    }
   }
 
   private async evaluate(running?: number): Promise<void> {
     if (!this.enabled || !this.ports || this.pause) return;
-    // Pushed readings can come with every response; a count up to 30 s old does for them.
-    const count = running ?? (this.now() - this.countedAt < 30_000 ? this.runningAgents : await this.countRunning());
+    // Pushed readings come once per query of every agent; a count up to 30 s old does for them.
+    const count =
+      running ?? (this.now() - this.countedAt < 30_000 ? this.runningAgents : (await this.listRunning()).length);
     const reading = this.reading();
     const now = this.now();
     const age = reading ? now - reading.at : Infinity;
@@ -279,6 +332,8 @@ export class Guard {
     for (const id of WINDOW_IDS) {
       const window = reading.windows[id];
       if (!window || window.resetsAt <= now) continue;
+      // Resumed by hand: the user chose to go on until this reset.
+      if (Math.abs((this.resumed.get(id) ?? -Infinity) - window.resetsAt) <= MINUTE) continue;
       const rate = burnRate(this.history[id], window, WINDOW_MS[id], now);
       const decision = decide(window, rate, age, count, this.threshold(), now);
       if (decision.pause) {
@@ -298,13 +353,21 @@ export class Guard {
       : ({ mode: "adaptive" } as const);
   }
 
-  /** Asks every running Claude agent to wrap up; idle agents are left alone, since a message would start a turn. */
-  private async begin(windowId: WindowId, resetsAt: number, usedPct: number): Promise<void> {
+  /**
+   * Asks every running Claude agent to wrap up; idle agents are left alone, since a message would
+   * start a turn. An agent waiting for a permission is marked now and steered once it is answered,
+   * because a steer denies the pending request. `except` is an agent whose turn just ended.
+   */
+  private async begin(windowId: WindowId, resetsAt: number, usedPct: number, except?: string): Promise<void> {
+    const agents = (await this.listRunning()).filter((agent) => agent.id !== except);
     this.pause = { windowId, resetsAt, since: this.now() };
-    const agents = (await this.ports!.listAgents()).filter(
-      (agent) => isClaude(agent.provider) && agent.status === "running",
-    );
-    for (const agent of agents) await this.attempt(`stopping ${agent.id}`, () => this.stop(agent.id));
+    for (const agent of agents) {
+      if (agent.awaitingPermission) {
+        await this.attempt(`marking ${agent.id}`, () => this.mark(agent.id, "stopping"));
+        this.deferred.add(agent.id);
+        this.options.log(`${agent.id} waits for a permission; asked to wrap up once it is answered`);
+      } else await this.attempt(`stopping ${agent.id}`, () => this.stop(agent.id));
+    }
     const when = new Date(resetsAt).toISOString();
     this.options.notify(
       "Claude agents paused",
@@ -315,6 +378,7 @@ export class Guard {
 
   private async stop(agentId: string): Promise<void> {
     const pause = this.pause!;
+    this.deferred.delete(agentId);
     await this.mark(agentId, "stopping");
     this.steeredAt.set(agentId, this.now());
     await this.ports!.send(agentId, stopMessage(pause.windowId, pause.resetsAt, this.settings!.restartEnabled), "steer");
@@ -323,8 +387,12 @@ export class Guard {
 
   private async mark(agentId: string, phase: Marker["phase"]): Promise<void> {
     const pause = this.pause!;
-    const marker: Marker = { windowId: pause.windowId, resetsAt: new Date(pause.resetsAt).toISOString(), phase };
-    this.marked.set(agentId, marker);
+    await this.setMarker(agentId, { windowId: pause.windowId, resetsAt: new Date(pause.resetsAt).toISOString(), phase });
+  }
+
+  private async setMarker(agentId: string, marker: Marker | null): Promise<void> {
+    if (marker) this.marked.set(agentId, marker);
+    else this.marked.delete(agentId);
     await this.ports!.setMarker(agentId, marker);
   }
 
@@ -336,15 +404,17 @@ export class Guard {
     if (!this.enabled || !isClaude(agent.provider)) return Promise.resolve();
     return this.run(async () => {
       if (this.ownTurns.delete(agent.id)) return;
+      // A steer that reached an agent just after its turn ended starts this turn; it already
+      // carries the message, and the agent stays marked.
+      const recent = this.now() - (this.steeredAt.get(agent.id) ?? 0) < RESTEER_AFTER_MS;
+      if (this.pausing() && recent && this.marked.has(agent.id)) return;
       // Near the reset a new turn is likely a resume (Usage Auto Resume sends one at the reset).
-      if (this.pausing() && this.pause!.resetsAt - this.now() > 2 * MINUTE) {
-        // A steer that reached an agent just after its turn ended starts this turn; it already
-        // carries the message.
-        const recent = this.now() - (this.steeredAt.get(agent.id) ?? 0) < RESTEER_AFTER_MS;
-        if (this.settings!.steerNewTurns && !recent) await this.stop(agent.id);
-      } else if (!this.pausing() && this.marked.delete(agent.id)) {
-        // Someone resumed it already; the restart must not send a second prompt.
-        await this.ports?.setMarker(agent.id, null);
+      const steering = this.pausing() && this.pause!.resetsAt - this.now() > 2 * MINUTE && this.settings!.steerNewTurns;
+      if (steering && this.ports) await this.stop(agent.id);
+      else if (this.marked.has(agent.id) && this.ports) {
+        // Someone resumed it; the restart must not send a second prompt.
+        this.deferred.delete(agent.id);
+        await this.setMarker(agent.id, null);
       }
     });
   }
@@ -353,25 +423,28 @@ export class Guard {
     if (!this.enabled || !isClaude(agent.provider)) return Promise.resolve();
     return this.run(async () => {
       if (!this.ports) return;
+      this.deferred.delete(agent.id);
       const marker = this.marked.get(agent.id);
       // Claude often reports a limit as the closing text of a completed turn, so a window that is
       // used up counts as much as a limit error.
       const reading = this.reading();
-      const exhausted = WINDOW_IDS.some((id) => {
+      const current = WINDOW_IDS.flatMap((id) => {
         const window = reading?.windows[id];
-        return window !== undefined && window.resetsAt > this.now() && window.usedPct >= EXHAUSTED_PCT;
-      });
-      const limitHit = isLimitFailure(failure) || exhausted;
+        return window && window.resetsAt > this.now() ? [{ id, window }] : [];
+      }).sort((a, b) => b.window.usedPct - a.window.usedPct);
+      const exhausted = current.find(({ window }) => window.usedPct >= EXHAUSTED_PCT);
+      const kind = limitKind(failure);
+      const limitHit = kind !== null || exhausted !== undefined;
+      // The limit came before the guard paused: pause the others for the window that ran out. A
+      // bare 429 may pass, so it counts only with a window used up; the plan's own message also
+      // counts with a window at 90% or more (the reading may lag).
+      const ranOut = exhausted ?? (kind === "plan" ? current.find(({ window }) => window.usedPct >= 90) : undefined);
       if (!this.pausing() && limitHit) {
-        // The limit came before the guard paused: pause the others for the window that ran out.
-        const window = WINDOW_IDS.map((id) => ({ id, window: reading?.windows[id] })).find(
-          ({ window }) => window && window.resetsAt > this.now() && window.usedPct >= 90,
-        );
-        if (!window?.window) {
-          this.options.log(`${agent.id} hit a limit, but no usage reading says which window`);
+        if (!ranOut) {
+          this.options.log(`${agent.id} hit a ${kind ?? "usage"} limit, but no usage reading says a window ran out`);
           return;
         }
-        await this.begin(window.id, window.window.resetsAt, window.window.usedPct);
+        await this.begin(ranOut.id, ranOut.window.resetsAt, ranOut.window.usedPct, agent.id);
       }
       if (!this.pausing() || (!marker && !limitHit)) return;
       const pause = this.pause!;
@@ -394,43 +467,74 @@ export class Guard {
     });
   }
 
-  /** Ends the pause; restarts the paused agents when the settings say so, or when `force`d. */
+  /**
+   * Ends the pause and restarts its agents when the settings say so. `force` ("Resume now") restarts
+   * every marked agent, held ones too, and keeps the guard from pausing again until that reset.
+   */
   private async lift(force: boolean): Promise<number> {
     const pause = this.pause;
-    this.pause = null;
     if (!this.ports) return 0;
-    const weekly = this.reading()?.windows.weekly;
-    const blocked =
-      !force &&
-      pause?.windowId !== "weekly" &&
-      weekly !== undefined &&
-      weekly.resetsAt > this.now() &&
-      weekly.usedPct >= this.settings!.weeklyRestartBlockPct;
-    if (!force && (!this.settings!.restartEnabled || blocked)) {
-      if (blocked) {
+    if (force && pause && this.now() < pause.resetsAt) this.resumed.set(pause.windowId, pause.resetsAt);
+    let blockedAt: number | null = null;
+    if (!force && this.settings!.restartEnabled && pause?.windowId !== "weekly") {
+      // All agents are paused, so no reading was pushed lately; ask Paseo's cache.
+      await this.poll();
+      const reading = this.reading();
+      if (!reading || this.now() - reading.at > STALE_MS) {
+        // The weekly window decides the restart; without a reading it waits, and the tick retries.
+        this.note = "Paused agents wait for a Claude usage reading before the restart";
+        if (this.now() - this.lastWarnAt > 30 * MINUTE) {
+          this.lastWarnAt = this.now();
+          this.options.notify("Claude agents not restarted yet", `${this.note}.`, "restart-unknown");
+        }
+        return 0;
+      }
+      const weekly = reading.windows.weekly;
+      if (weekly && weekly.resetsAt > this.now() && weekly.usedPct >= this.settings!.weeklyRestartBlockPct) {
+        blockedAt = weekly.usedPct;
+      }
+    }
+    this.pause = null;
+    this.note = null;
+    this.deferred.clear();
+    const due = [...this.marked].filter(([, marker]) => force || marker.phase !== "held");
+    if (!force && (!this.settings!.restartEnabled || blockedAt !== null)) {
+      if (blockedAt !== null) {
         this.options.notify(
           "Claude agents not restarted",
-          `Weekly usage is at ${weekly!.usedPct}%; ${this.marked.size} paused agents wait for you.`,
+          `Weekly usage is at ${blockedAt}%; ${due.length} paused agents wait for you.`,
           "restart-blocked",
         );
       }
-      // The markers stay, for "Resume now"; an agent's next turn clears its own.
-      this.options.log(`pause over; ${blocked ? "weekly window too full, " : ""}no restart`);
+      // Held, for "Resume now": a later reset does not restart them; an agent's next turn clears its own.
+      for (const [id, marker] of due) {
+        await this.attempt(`holding ${id}`, () => this.setMarker(id, { ...marker, phase: "held" }));
+      }
+      this.options.log(`pause over; ${blockedAt !== null ? "weekly window too full, " : ""}no restart`);
       return 0;
     }
     const agents = new Map((await this.ports.listAgents()).map((agent) => [agent.id, agent]));
     let restarted = 0;
-    for (const [id] of [...this.marked]) {
-      this.marked.delete(id);
-      await this.attempt(`clearing ${id}`, () => this.ports!.setMarker(id, null));
+    for (const [id, marker] of due) {
+      if (this.stopped) break;
       const agent = agents.get(id);
-      if (!agent || !["idle", "error", "closed"].includes(agent.status)) continue;
+      if (!agent || !["idle", "error", "closed"].includes(agent.status)) {
+        // Gone, or running again: nothing to restart.
+        await this.attempt(`clearing ${id}`, () => this.setMarker(id, null));
+        continue;
+      }
       if (restarted > 0) await this.sleep(RESTART_SPACING_MS);
+      if (this.stopped) break;
       this.ownTurns.add(id);
       if (await this.attempt(`restarting ${id}`, () => this.ports!.send(id, this.settings!.restartMessage, "queue"))) {
         restarted++;
         this.options.log(`restarted ${id}`);
-      } else this.ownTurns.delete(id);
+        await this.attempt(`clearing ${id}`, () => this.setMarker(id, null));
+      } else {
+        // Kept, held, for "Resume now".
+        this.ownTurns.delete(id);
+        await this.attempt(`holding ${id}`, () => this.setMarker(id, { ...marker, phase: "held" }));
+      }
     }
     if (restarted) this.options.notify("Claude agents restarted", `${restarted} paused agents resumed.`, "restart");
     return restarted;

@@ -19,6 +19,12 @@ const WEEKLY_OPTIONS = [
   { label: "Never", value: "100" },
 ];
 
+/** The options, plus a saved percentage they lack (the settings allow any whole percent). */
+const withSaved = (options: { label: string; value: string }[], pct: number) =>
+  options.some((option) => option.value === String(pct))
+    ? options
+    : [...options, { label: `${pct}%`, value: String(pct) }].sort((a, b) => Number(a.value) - Number(b.value));
+
 const time = (iso: string) => new Date(iso).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const windowName = (id: "five_hour" | "weekly") => (id === "five_hour" ? "5-hour window" : "Weekly window");
 
@@ -79,7 +85,7 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
             <SettingsSelect
               label="Pause at"
               value={String(values.fixedThresholdPct)}
-              options={FIXED_OPTIONS}
+              options={withSaved(FIXED_OPTIONS, values.fixedThresholdPct)}
               disabled={settings.saving}
               onValueChange={(pct) => save({ fixedThresholdPct: Number(pct) })}
             />
@@ -112,11 +118,12 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
           <SettingsSelect
             label="No restart when the weekly window is at"
             value={String(values.weeklyRestartBlockPct)}
-            options={WEEKLY_OPTIONS}
+            options={withSaved(WEEKLY_OPTIONS, values.weeklyRestartBlockPct)}
             disabled={settings.saving}
             onValueChange={(pct) => save({ weeklyRestartBlockPct: Number(pct) })}
           />
           <RestartMessage
+            key={values.restartMessage}
             value={values.restartMessage}
             disabled={settings.saving}
             onSave={(restartMessage) => save({ restartMessage })}

@@ -44,20 +44,26 @@ by themselves after the reset, at as low a cost as possible.
 ### Reading usage without disturbing anyone
 
 Paseo 0.19.3 has a built-in Claude usage source. It reads the OAuth usage endpoint with the Claude Code login, keeps a
-five-minute cache, backs off on a 429, and merges into that cache the `rate_limit_event` that Claude Code reports with
-its responses, so the numbers stay current while agents run (read in `@getpaseo/server` 0.19.3:
-`claude-usage-source`, `rate-limit-usage.js` and `usage-sources/index.js`).
+five-minute cache, backs off on a 429, and merges into that cache the `rate_limit_event` that Claude Code sends once per
+query, after its first API response (read in `@getpaseo/server` 0.19.3: `claude-usage-source`, `rate-limit-usage.js`,
+`usage-sources/index.js`, and the comment in `providers/claude/agent.js`).
 
-- The guard subscribes to `status.usage_report_changed`, which Paseo sends after each fetch or merged event. This costs
-  no request.
-- When no reading came for five minutes while Claude agents run, it calls `paseo.providers.listUsage()`. That answers from
-  the cache, or refetches once it is five minutes old, like the Usage panel. The call also refreshes the other automatic
-  usage sources, which is why it is the fallback and not the main path. A polled reading is taken as up to five minutes
-  old. A poll that fails or has no Claude report (Paseo backs off after a 429) keeps the last reading, which then ages
-  into the warning below.
+- The guard subscribes to `status.usage_report_changed` while it is on. Paseo sends it only for a merged
+  `rate_limit_event`, not after its own fetches, so a push comes roughly when an agent starts a turn. This costs no
+  request.
+- During long turns no push comes. When the reading is five minutes old while Claude agents run, and before a restart,
+  the guard calls `paseo.providers.listUsage()`, at most every five minutes. That answers from the cache, or refetches
+  the usage endpoint once the cache is five minutes old, as the Usage panel does, whether the panel is open or not. So
+  while agents run the guard costs at most one usage request every five minutes, and the call also refreshes the other
+  automatic usage sources. A polled reading is taken as up to five minutes old. A poll that fails or has no Claude
+  report (Paseo backs off after a 429) keeps the last reading, which then ages into the warning below.
+- A push stamps the whole report as fresh, though Claude Code's event names one window; the other window's numbers
+  may be older than they look, by up to the five-minute poll.
 - Running `/usage` in an agent was rejected: it would add a turn to an agent that is working.
 
-Several Claude logins: each window keeps the fullest login, so all agents pause for the first login to run out.
+Several Claude logins: each window keeps the fullest login, so all agents pause for the first login to run out. The
+merged reading is as old as its oldest login, so a login whose pushes stopped makes the guard poll, and does not leave
+the reading stale.
 
 ### The threshold
 
@@ -69,7 +75,7 @@ were working.
 - **Adaptive** (default): the threshold is `100 − r × (age of the reading + 5 min of wind-down) − (1 + 0.5 × agents)%`,
   the margin capped at 5%, the threshold held between 50% and 98%. The guard pauses when the usage reaches it and the
   projected run-out comes before the reset (or the usage is at 98%).
-- **Fixed**: pauses at the percent set, 70–97%.
+- **Fixed**: pauses at the percent set: the screen offers 70–97%, the settings accept 50–99%.
 
 Both need a running Claude agent, and the reset more than five minutes away. A reading older than 15 minutes, or none,
 pauses nothing: the guard notifies at most every 30 minutes instead.
@@ -85,6 +91,10 @@ Paseo has no cancel for plugins, and turn hooks only notify, so a turn cannot be
   resumable, end the turn. It gets the marker `claudeEnhancements.pause` in its metadata, with the window, the reset and
   the phase (`stopping`, `compacting`, `paused`).
 - **Idle agents get nothing.** A message would start a turn, and pay the prefill the guard exists to save.
+- **An agent waiting for a permission is marked, not steered.** In 0.19.3 a steer from a plugin denies the agent's
+  pending permission requests (`session.js` sets `clearPendingPermissions`; the Claude provider's `steerActiveTurn`
+  calls `denyPendingPermissionsSupersededBySteer`). The guard steers it at the first tick after the request is
+  answered, if its turn is still running.
 - A turn that starts during the pause gets the same steer, unless `steerNewTurns` is off. Not in the last two minutes
   before the reset, where a new turn is most likely a resume, for example from Usage Auto Resume, and not within three
   minutes of the agent's last wrap-up message. In Paseo 0.19.3 a steer into a running turn joins it, and starts no turn;
@@ -97,19 +107,34 @@ Paseo has no cancel for plugins, and turn hooks only notify, so a turn cannot be
 - No hard interrupt. An agent that reaches the limit anyway ends its turn, which costs nothing, and is marked `paused`.
   Claude often reports the limit as the closing text of a completed turn, so a turn counts as stopped by the limit when
   it failed with a limit code or text (billing and context errors excluded), or when a window is at 99.5% as it ends.
-  Such a turn before any pause starts the pause for the window that is at 90% or more.
+  Before any pause, such a turn starts the pause, except for the agent whose turn ended: for a window at 99.5%, or, when
+  the turn failed with the plan's own limit message, for the fullest window at 90% or more. A bare API 429
+  (`rate_limit_error`) may pass, so it starts a pause only with a window used up.
+- When a steer reaches a turn that cannot take it, Paseo cancels the turn and starts one with the message
+  (`agent-manager.js` `steerOrReplaceActiveTurn`). No healthy turn was seen to reach that path, but it is an interrupt.
 - Each agent's step is attempted on its own: one that cannot be reached is logged and does not stop the others.
 
-The markers make the pause survive a plugin reload: at start the guard rebuilds it from them.
+The markers make the pause survive a plugin reload: at start the guard rebuilds it from them, also when its reset
+passed while the plugin was down; the next tick then lifts it.
 
 ### Restarting
 
-A minute after the reset, the guard lifts the pause. With `restartEnabled` (default on), and the weekly window below
-`weeklyRestartBlockPct` (95% by default, "Never" is 100), each marked agent that is idle, failed or closed gets
-`restartMessage`, queued, 30 s apart. A marked agent that has started a turn since the reset was resumed by someone else
-and loses its marker, so it does not get a second prompt. When the restart is skipped, the markers stay, for "Resume
-now", which lifts the pause and restarts at once whatever the settings say; the call returns at once and the spacing
-runs on in the plugin. Switching the guard off clears the markers.
+A minute after the reset, the guard lifts the pause. With `restartEnabled` (default on), it first reads Paseo's cache:
+all agents are paused, so nothing pushed a reading. Without a reading the pause stays and the guard retries each minute,
+with a notification at most every 30 minutes. With the weekly window below `weeklyRestartBlockPct` (95% by default,
+"Never" is 100), each marked agent that is idle, failed or closed gets `restartMessage`, queued, 30 s apart, and loses
+its marker once the message is sent. A marked agent that is running again, or gone, loses its marker without a message.
+A marked agent whose turn starts outside the wrap-up window (after the reset, in the last two minutes before it, or with
+`steerNewTurns` off) was resumed by someone else and loses its marker, so it does not get a second prompt.
+
+When the restart is skipped (switch off, weekly window too full) or its message fails, the marker becomes `held`. A held
+agent is restarted only by "Resume now", not at a later reset, and its next turn clears the marker. "Resume now" lifts
+the pause and restarts every marked agent at once, held ones too, whatever the settings say; the call returns at once
+and the spacing runs on in the plugin. After a "Resume now" during a pause, the guard does not pause for that window
+again until its reset, unless the window is used up (99.5%). This is kept in memory, so a plugin restart forgets it.
+
+A plugin stop during the restart ends it; the markers left make the next start finish it. Switching the guard off
+clears the markers.
 
 ### Limits
 
@@ -117,6 +142,8 @@ runs on in the plugin. Switching the guard off clears the markers.
   client per plugin process (`plugin-process.js`), so the guard keeps the first it is handed. Each app calls
   `guard.connect` as it loads the plugin, and every turn boundary of any agent hands it over too. With no app open
   after a plugin start, the guard waits for the next turn boundary; a long turn that began before then is not seen.
+  If the daemon restarts during a pause with no app open, the paused agents are idle and no turn comes, so they wait
+  until an app is opened; the restart then follows within a minute.
   Checked live on 2026-12-09: the app's call connected the guard 0.1 s after the plugin was ready, and the first pushed
   Claude reading came 43 s later.
 - **Hooks.** The guard uses only `agent.turn.before` and `agent.turn.after`, added after the same 2 s delay as the label
