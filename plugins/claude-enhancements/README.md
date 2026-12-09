@@ -28,7 +28,7 @@ once the window has reset.
 - After the reset, each paused agent gets the restart message, 30 s apart, unless the weekly window is nearly full
   (95% by default). An agent that hit the limit anyway is restarted too. Agents not restarted wait for "Resume now" in
   the settings screen, which also ends a pause early; after it, the guard does not pause again before that reset unless
-  the window is used up.
+  the window is used up or an agent hits the limit.
 - If Paseo restarts during a pause, the restart happens once a Paseo app is open, or an agent's turn starts or ends.
 - A turn that another plugin starts during the pause, such as a compaction by Auto Compact for Claude, is asked to wrap
   up and is restarted after the reset like the others. Turn off "Wrap up new turns while paused" to let such turns run.

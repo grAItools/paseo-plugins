@@ -524,3 +524,21 @@ test("with two logins, a login whose pushes stopped is refreshed by a poll befor
   await guard.tick();
   assert.equal(guard.status().note, null);
 });
+
+test("Resume now with no pause active is not undone by the next tick", async () => {
+  const resetsAt = new Date(START - 60 * MIN).toISOString();
+  const { guard, ports, world, clock, settings, status } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 }, [
+    { id: "a", provider: "claude", status: "idle", metadata: { [MARKER_KEY]: { windowId: "five_hour", resetsAt, phase: "held" } } },
+  ]);
+  await guard.configure(settings);
+  await guard.connect(ports);
+  await guard.onReport("Claude", reading(START, 20, START + 200 * MIN, 97.5));
+  assert.equal(await guard.resume().done, 1);
+  status("a", "running");
+  world.sent = [];
+  clock.now = START + MIN;
+  await guard.onReport("Claude", reading(clock.now, 21, START + 200 * MIN, 97.6));
+  await guard.tick();
+  assert.equal(world.sent.length, 0);
+  assert.equal(guard.status().pause, null);
+});

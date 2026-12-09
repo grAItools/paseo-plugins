@@ -130,8 +130,10 @@ A marked agent whose turn starts outside the wrap-up window (after the reset, in
 When the restart is skipped (switch off, weekly window too full) or its message fails, the marker becomes `held`. A held
 agent is restarted only by "Resume now", not at a later reset, and its next turn clears the marker. "Resume now" lifts
 the pause and restarts every marked agent at once, held ones too, whatever the settings say; the call returns at once
-and the spacing runs on in the plugin. After a "Resume now" during a pause, the guard does not pause for that window
-again until its reset, unless the window is used up (99.5%). This is kept in memory, so a plugin restart forgets it.
+and the spacing runs on in the plugin. After a "Resume now", the guard does not pause again before the reset for the paused
+window, nor for any window already over its threshold, unless the window is used up (99.5%) or a turn ends with the
+plan's own limit message. This is kept in memory, so a plugin restart forgets it. A plugin restart also forgets which
+agents wait for a permission before their wrap-up message: they are paused when their turn ends, unsteered.
 
 A plugin stop during the restart ends it; the markers left make the next start finish it. Switching the guard off
 clears the markers.

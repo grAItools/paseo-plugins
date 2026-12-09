@@ -434,7 +434,8 @@ export class Guard {
       }).sort((a, b) => b.window.usedPct - a.window.usedPct);
       const exhausted = current.find(({ window }) => window.usedPct >= EXHAUSTED_PCT);
       const kind = limitKind(failure);
-      const limitHit = kind !== null || exhausted !== undefined;
+      // A bare 429 may pass: it counts only with a window used up.
+      const limitHit = kind === "plan" || exhausted !== undefined;
       // The limit came before the guard paused: pause the others for the window that ran out. A
       // bare 429 may pass, so it counts only with a window used up; the plan's own message also
       // counts with a window at 90% or more (the reading may lag).
@@ -474,7 +475,7 @@ export class Guard {
   private async lift(force: boolean): Promise<number> {
     const pause = this.pause;
     if (!this.ports) return 0;
-    if (force && pause && this.now() < pause.resetsAt) this.resumed.set(pause.windowId, pause.resetsAt);
+    if (force) this.keepGoing(pause);
     let blockedAt: number | null = null;
     if (!force && this.settings!.restartEnabled && pause?.windowId !== "weekly") {
       // All agents are paused, so no reading was pushed lately; ask Paseo's cache.
@@ -538,6 +539,24 @@ export class Guard {
     }
     if (restarted) this.options.notify("Claude agents restarted", `${restarted} paused agents resumed.`, "restart");
     return restarted;
+  }
+
+  /**
+   * "Resume now": no new pause before the reset for the paused window, nor for any window already
+   * over its threshold, which would otherwise pause again at the next reading.
+   */
+  private keepGoing(pause: { windowId: WindowId; resetsAt: number } | null): void {
+    const now = this.now();
+    if (pause && now < pause.resetsAt) this.resumed.set(pause.windowId, pause.resetsAt);
+    const reading = this.reading();
+    if (!reading) return;
+    for (const id of WINDOW_IDS) {
+      const window = reading.windows[id];
+      if (!window || window.resetsAt <= now) continue;
+      const rate = burnRate(this.history[id], window, WINDOW_MS[id], now);
+      const decision = decide(window, rate, now - reading.at, Math.max(1, this.runningAgents), this.threshold(), now);
+      if (window.usedPct >= decision.thresholdPct) this.resumed.set(id, window.resetsAt);
+    }
   }
 
   /** Starts the restart and returns how many agents it covers; the 30 s spacing runs on in the background. */

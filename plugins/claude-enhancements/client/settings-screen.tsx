@@ -170,7 +170,7 @@ function GuardStatusSection() {
         {status.data.pause || status.data.pausedAgents > 0 ? (
           <SettingsAction
             label="Resume now"
-            hint="Ends the pause and sends the restart message to the paused agents, 30 s apart."
+            hint="Ends the pause and sends the restart message to every paused agent, also those left from earlier pauses, 30 s apart. No new pause before the reset unless the window is used up or an agent hits the limit."
             actionLabel={resumeNow.isPending ? "Resuming" : "Resume"}
             disabled={resumeNow.isPending}
             error={resumeNow.error ? String(resumeNow.error) : null}
