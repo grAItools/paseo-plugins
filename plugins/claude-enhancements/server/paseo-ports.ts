@@ -1,6 +1,6 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { type GuardAgent, type GuardPorts, MARKER_KEY } from "./guard.ts";
+import { type GuardAgent, type GuardPorts, isClaude, MARKER_KEY, type SubagentUpdate } from "./guard.ts";
 import { type Reading, readWindows } from "./usage.ts";
 
 type PaseoApi = PluginHandlerContext["paseo"];
@@ -92,6 +92,69 @@ export function observeClaudeUsage(
       const { report } = parsed.data;
       if (report.sourceId !== "claude" || report.report.status !== "available") return;
       onReport(reportKey(report.sourceLabel, report.account.label), readWindows(report.report.windows, Date.parse(report.fetchedAt)));
+    },
+    error: onError,
+  });
+  return () => {
+    unsubscribe();
+    void observation.release().catch(() => undefined);
+  };
+}
+
+/** The fields the guard reads from an `agent.provider_subagents.update` message. */
+const SubagentMessage = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("upsert"),
+    subagent: z.object({
+      id: z.string(),
+      parentAgentId: z.string(),
+      provider: z.string(),
+      status: z.string(),
+      createdAt: z.string(),
+    }),
+  }),
+  z.object({ kind: z.literal("timeline"), parentAgentId: z.string(), subagentId: z.string(), provider: z.string() }),
+  z.object({ kind: z.literal("remove"), subagentId: z.string() }),
+]);
+
+/** Reads one `agent.provider_subagents.update` payload; null for another provider or shape. */
+export function readSubagentUpdate(payload: unknown, now: number): SubagentUpdate | null {
+  const parsed = SubagentMessage.safeParse(payload);
+  if (!parsed.success) return null;
+  const message = parsed.data;
+  if (message.kind === "remove") return { kind: "remove", id: message.subagentId };
+  if (message.kind === "timeline") {
+    return isClaude(message.provider) ? { kind: "seen", id: message.subagentId, parentAgentId: message.parentAgentId } : null;
+  }
+  const { subagent } = message;
+  if (!isClaude(subagent.provider)) return null;
+  const createdAt = Date.parse(subagent.createdAt);
+  return {
+    kind: "status",
+    id: subagent.id,
+    parentAgentId: subagent.parentAgentId,
+    status: subagent.status,
+    startedAt: Number.isFinite(createdAt) ? createdAt : now,
+  };
+}
+
+/**
+ * Claude subagents as Paseo reports them, for every agent: their start, end and, when Paseo sends
+ * them to this client, their timeline lines. Updates only, no list: subagents already running when
+ * this starts are known from their next update. Returns the release.
+ */
+export function observeSubagents(
+  paseo: PaseoApi,
+  onUpdate: (update: SubagentUpdate) => void,
+  onError: (error: unknown) => void,
+): () => void {
+  const observation = paseo.observeEvents(["agent.provider_subagents.update"]);
+  const unsubscribe = observation.subscribe({
+    snapshot() {},
+    update(message) {
+      if (message.type !== "agent.provider_subagents.update") return;
+      const update = readSubagentUpdate(message.payload, Date.now());
+      if (update) onUpdate(update);
     },
     error: onError,
   });

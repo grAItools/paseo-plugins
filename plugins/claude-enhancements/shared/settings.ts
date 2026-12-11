@@ -24,6 +24,8 @@ export const settingsDefinition = defineSettings({
     compactBeforePause: z.boolean().default(false),
     /** While paused, also ask a newly started turn to wrap up. */
     steerNewTurns: z.boolean().default(true),
+    /** At a pause, also message an idle agent whose background subagents still run, so it stops them. */
+    stopIdleWithSubagents: z.boolean().default(true),
   }),
 });
 

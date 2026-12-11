@@ -19,10 +19,16 @@ once the window has reset.
   at most every five minutes, as the Usage panel does: while agents run, the guard costs at most one usage request every
   five minutes. It never sends anything to an agent just to measure.
 - By default the threshold adapts: it keeps in reserve what the running agents burn while they finish their step, plus a
-  margin that grows with their number, and does nothing when the window resets before it would run out. A fixed
-  percentage is an option.
-- Only agents in a turn get the wrap-up message, as a steer into that turn. Idle agents are left alone, because a
-  message would start a turn. An agent waiting for your approval is asked only once you have answered, since the
+  margin that grows with their number, plus one compaction for each agent and subagent when the reset is more than 50
+  minutes after they stop, and does nothing when the window resets before it would run out. A fixed percentage is an
+  option.
+- Claude subagents running in the background count as work, also while their agent is idle between turns. With nothing
+  visible running, the guard still reads usage for an hour after the last work, and usage that keeps growing then
+  counts as work it cannot see.
+- Agents in a turn get the wrap-up message, as a steer into that turn. It also asks them to stop their background
+  agents, workflows and monitors, which would otherwise go on using the limit after the turn ends. An idle agent whose
+  background subagents still run gets the message too, which starts a short turn; turn off "Wake idle agents with
+  background subagents" to leave it alone. Other idle agents are left alone, because a message would start a turn. An agent waiting for your approval is asked only once you have answered, since the
   message would deny the request. While paused, turns that start anyway (your prompts, crons, wake-ups) get it too,
   unless you turn that off.
 - After the reset, each paused agent gets the restart message, 30 s apart, unless the weekly window is nearly full
@@ -39,7 +45,7 @@ The pause saves work that a turn cut off by the limit would lose, and keeps the 
 hour away. A longer pause still costs each agent a full prefill at the restart, unless it was compacted.
 
 ```bash
-paseo plugin install git:grAItools/paseo-plugins:plugins/claude-enhancements --ref claude-enhancements-v0.3.0
+paseo plugin install git:grAItools/paseo-plugins:plugins/claude-enhancements --ref claude-enhancements-v0.4.0
 paseo plugin logs claude-enhancements
 ```
 

@@ -27,6 +27,7 @@ test("the label and the guard are off by default", () => {
     weeklyRestartBlockPct: 95,
     compactBeforePause: false,
     steerNewTurns: true,
+    stopIdleWithSubagents: true,
   });
 });
 

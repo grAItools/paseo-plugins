@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { settingsDefinition } from "../shared/settings.ts";
-import { Guard, type GuardAgent, type GuardPorts, limitKind, MARKER_KEY, type Marker, readMarker } from "./guard.ts";
+import { Guard, type GuardAgent, type GuardPorts, limitKind, MARKER_KEY, type Marker, readMarker, stopMessage } from "./guard.ts";
 import type { Reading } from "./usage.ts";
 
 const MIN = 60_000;
@@ -185,8 +185,9 @@ test("an agent that hits the limit before the guard acts starts the pause", asyn
   const { guard, ports, world, settings, marker, status } = setup();
   await guard.configure(settings);
   await guard.connect(ports);
-  // 92% with a long way to go is below the adaptive threshold, so no pause yet.
-  await guard.onReport("Claude", reading(START, 92, START + 200 * MIN));
+  // 90% with a long way to go is below the adaptive threshold (91.6% with the compaction reserve), so no pause yet.
+  await guard.onReport("Claude", reading(START, 90, START + 200 * MIN));
+  assert.equal(guard.status().pause, null);
   status("a", "idle");
   world.agents.find((agent) => agent.id === "b")!.status = "running";
   world.sent = [];
@@ -541,4 +542,275 @@ test("Resume now with no pause active is not undone by the next tick", async () 
   await guard.tick();
   assert.equal(world.sent.length, 0);
   assert.equal(guard.status().pause, null);
+});
+
+/** Two idle Claude agents; "p" has background subagents (the 2026-12-11 overrun). */
+function idleParents() {
+  return [
+    { id: "p", provider: "claude", status: "idle", metadata: {} },
+    { id: "other", provider: "claude", status: "idle", metadata: {} },
+  ];
+}
+
+const subagent = (id: string, parentAgentId: string, status: string, startedAt: number) =>
+  ({ kind: "status", id, parentAgentId, status, startedAt }) as const;
+
+test("the wrap-up message asks to stop background agents and workflows", () => {
+  const text = stopMessage("five_hour", START, true);
+  assert.match(text, /background agents, workflows and monitors/);
+  assert.match(text, /TaskStop/);
+});
+
+test("an idle agent whose background subagents run counts as active: the pause comes, and it is asked to stop them", async () => {
+  const { guard, ports, world, clock, settings, marker, status } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 }, idleParents());
+  await guard.configure(settings);
+  await guard.connect(ports);
+  const resetsAt = START + 120 * MIN;
+  guard.onSubagent(subagent("s1", "p", "running", START));
+  await guard.tick();
+  assert.equal(guard.status().runningSubagents, 1);
+  assert.equal(guard.status().runningAgents, 0);
+
+  // A reading pushed while only the subagent works: before, no running agent meant no pause.
+  clock.now = START + MIN;
+  await guard.onReport("Claude", reading(clock.now, 91, resetsAt));
+  assert.deepEqual(
+    world.sent.map(({ agentId, behavior }) => [agentId, behavior]),
+    [["p", "queue"]],
+  );
+  assert.match(world.sent[0]!.text, /TaskStop/);
+  assert.equal(marker("p")?.phase, "stopping");
+  assert.equal(marker("other"), null);
+
+  // The turn that message starts is not asked again, and ends paused.
+  status("p", "running");
+  await guard.onTurnBefore({ id: "p", provider: "claude" });
+  assert.equal(world.sent.length, 1);
+  status("p", "idle");
+  await guard.onTurnAfter({ id: "p", provider: "claude" }, null);
+  assert.equal(marker("p")?.phase, "paused");
+
+  // Its subagent ends: no longer counted, and no second message.
+  guard.onSubagent(subagent("s1", "p", "canceled", START));
+  clock.now = START + 3 * MIN;
+  await guard.tick();
+  assert.equal(guard.status().runningSubagents, 0);
+  assert.equal(world.sent.length, 1);
+});
+
+test("with the switch off, an idle agent with subagents is not messaged, but its subagents still count", async () => {
+  const { guard, ports, world, clock, settings } = setup(
+    { thresholdMode: "fixed", fixedThresholdPct: 90, stopIdleWithSubagents: false },
+    idleParents(),
+  );
+  await guard.configure(settings);
+  await guard.connect(ports);
+  guard.onSubagent(subagent("s1", "p", "running", START));
+  await guard.tick();
+  clock.now = START + MIN;
+  await guard.onReport("Claude", reading(clock.now, 91, START + 120 * MIN));
+  assert.notEqual(guard.status().pause, null);
+  assert.equal(world.sent.length, 0);
+});
+
+test("a subagent started while wrapping up gets its idle parent one more message, not one per tick", async () => {
+  const { guard, ports, world, clock, settings, status } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 }, [
+    { id: "p", provider: "claude", status: "running", metadata: {} },
+  ]);
+  await guard.configure(settings);
+  await guard.connect(ports);
+  const resetsAt = START + 120 * MIN;
+  await guard.onReport("Claude", reading(START, 95, resetsAt));
+  assert.deepEqual(world.sent.map(({ behavior }) => behavior), ["steer"]);
+
+  // 24 s later the agent launches a background subagent anyway, then ends its turn.
+  clock.now = START + 24_000;
+  guard.onSubagent(subagent("late", "p", "running", clock.now));
+  status("p", "idle");
+  await guard.onTurnAfter({ id: "p", provider: "claude" }, null);
+
+  clock.now = START + MIN;
+  await guard.tick();
+  assert.deepEqual(world.sent.map(({ behavior }) => behavior), ["steer", "queue"]);
+  clock.now = START + 2 * MIN;
+  await guard.tick();
+  assert.equal(world.sent.length, 2);
+  // Still running later: that was its follow-up, so no third message.
+  for (let minute = 3; minute <= 15; minute++) {
+    clock.now = START + minute * MIN;
+    await guard.tick();
+  }
+  assert.equal(world.sent.length, 2);
+});
+
+test("subagents of a closed or missing parent, and silent ones, are dropped", async () => {
+  const { guard, ports, clock, settings, status } = setup({}, idleParents());
+  await guard.configure(settings);
+  await guard.connect(ports);
+  guard.onSubagent(subagent("s1", "p", "running", START));
+  guard.onSubagent(subagent("s2", "gone", "running", START));
+  guard.onSubagent(subagent("s3", "other", "running", START));
+  await guard.tick();
+  assert.equal(guard.status().runningSubagents, 2);
+  status("p", "closed");
+  await guard.tick();
+  assert.equal(guard.status().runningSubagents, 1);
+  // Timeline lines keep it alive past six hours of no status change.
+  clock.now = START + 5 * 60 * MIN;
+  guard.onSubagent({ kind: "seen", id: "s3", parentAgentId: "other" });
+  clock.now = START + 7 * 60 * MIN;
+  await guard.tick();
+  assert.equal(guard.status().runningSubagents, 1);
+  clock.now = START + 12 * 60 * MIN;
+  await guard.tick();
+  assert.equal(guard.status().runningSubagents, 0);
+});
+
+test("a timeline line after a subagent ended, or of one never announced, does not count it as running", async () => {
+  const { guard, ports, settings } = setup({}, idleParents());
+  await guard.configure(settings);
+  await guard.connect(ports);
+  guard.onSubagent(subagent("s1", "p", "running", START));
+  guard.onSubagent(subagent("s1", "p", "completed", START));
+  await guard.tick();
+  guard.onSubagent({ kind: "seen", id: "s1", parentAgentId: "p" });
+  guard.onSubagent({ kind: "seen", id: "unknown", parentAgentId: "p" });
+  await guard.tick();
+  assert.equal(guard.status().runningSubagents, 0);
+});
+
+test("usage that grows with nothing visible running pauses; with nothing to message, later turns are wrapped up", async () => {
+  const { guard, ports, world, clock, settings } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 }, idleParents());
+  await guard.configure(settings);
+  await guard.connect(ports);
+  const resetsAt = START + 120 * MIN;
+  // The last turn ended at START; Paseo's cache, read after it, still grows.
+  await guard.onTurnAfter({ id: "p", provider: "claude" }, null);
+  clock.now = START + 5 * MIN;
+  world.usage = new Map([["Claude", reading(clock.now, 90.5, resetsAt)]]);
+  await guard.tick();
+  assert.equal(guard.status().pause, null);
+  clock.now = START + 10 * MIN;
+  world.usage = new Map([["Claude", reading(clock.now, 92, resetsAt)]]);
+  await guard.tick();
+  assert.equal(world.polls, 2);
+  assert.notEqual(guard.status().pause, null);
+  assert.equal(world.sent.length, 0);
+
+  await guard.onTurnBefore({ id: "other", provider: "claude" });
+  assert.deepEqual(world.sent.map(({ agentId, behavior }) => [agentId, behavior]), [["other", "steer"]]);
+});
+
+test("with nothing running, usage is read for an hour after the last work, then no more", async () => {
+  const { guard, ports, world, clock, settings } = setup({}, idleParents());
+  await guard.configure(settings);
+  await guard.connect(ports);
+  await guard.onTurnAfter({ id: "p", provider: "claude" }, null);
+  world.usage = new Map([["Claude", reading(START, 20, START + 200 * MIN)]]);
+  for (let minute = 1; minute <= 90; minute++) {
+    clock.now = START + minute * MIN;
+    world.usage = new Map([["Claude", reading(clock.now, 20, START + 200 * MIN)]]);
+    await guard.tick();
+  }
+  assert.equal(world.polls, 12);
+});
+
+test("an agent that ignores the request keeps its older subagents: one follow-up after 3 minutes, then no more", async () => {
+  const { guard, ports, world, clock, settings, status, marker, afterReset } = setup(
+    { thresholdMode: "fixed", fixedThresholdPct: 90 },
+    [{ id: "p", provider: "claude", status: "running", metadata: {} }],
+  );
+  await guard.configure(settings);
+  await guard.connect(ports);
+  const resetsAt = START + 120 * MIN;
+  guard.onSubagent(subagent("old", "p", "running", START - 10 * MIN));
+  await guard.onReport("Claude", reading(START, 95, resetsAt));
+  assert.deepEqual(world.sent.map(({ behavior }) => behavior), ["steer"]);
+  status("p", "idle");
+  await guard.onTurnAfter({ id: "p", provider: "claude" }, null);
+
+  clock.now = START + 2 * MIN;
+  await guard.tick();
+  assert.equal(world.sent.length, 1);
+  clock.now = START + 3 * MIN;
+  await guard.tick();
+  assert.deepEqual(world.sent.map(({ behavior }) => behavior), ["steer", "queue"]);
+  for (let minute = 4; minute <= 20; minute++) {
+    clock.now = START + minute * MIN;
+    await guard.tick();
+  }
+  assert.equal(world.sent.length, 2);
+
+  // After the reset the messaged agent is restarted like the others.
+  guard.onSubagent(subagent("old", "p", "canceled", START));
+  clock.now = resetsAt + MIN;
+  afterReset();
+  await guard.tick();
+  assert.equal(world.sent.at(-1)?.behavior, "queue");
+  assert.equal(world.sent.at(-1)?.text, settings.restartMessage);
+  assert.equal(marker("p"), null);
+});
+
+test("the agent whose turn met the limit is not messaged for its subagents", async () => {
+  const { guard, ports, world, clock, settings, status } = setup({}, [
+    { id: "p", provider: "claude", status: "running", metadata: {} },
+  ]);
+  await guard.configure(settings);
+  await guard.connect(ports);
+  guard.onSubagent(subagent("s1", "p", "running", START));
+  await guard.onReport("Claude", reading(START, 90, START + 200 * MIN));
+  status("p", "idle");
+  world.sent = [];
+  await guard.onTurnAfter({ id: "p", provider: "claude" }, { message: "Claude AI usage limit reached|1765300000" });
+  assert.notEqual(guard.status().pause, null);
+  for (let minute = 1; minute <= 10; minute++) {
+    clock.now = START + minute * MIN;
+    await guard.tick();
+  }
+  assert.equal(world.sent.length, 0);
+});
+
+test("switched on late, the guard reads usage for an hour, so hidden work is still noticed", async () => {
+  const { guard, ports, world, clock, settings } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 }, idleParents());
+  await guard.connect(ports);
+  clock.now = START + 3 * 60 * MIN;
+  await guard.configure(settings);
+  const resetsAt = clock.now + 120 * MIN;
+  for (const [minute, pct] of [
+    [5, 90.5],
+    [10, 92],
+  ] as const) {
+    clock.now = START + 3 * 60 * MIN + minute * MIN;
+    world.usage = new Map([["Claude", reading(clock.now, pct, resetsAt)]]);
+    await guard.tick();
+  }
+  assert.equal(world.polls, 2);
+  assert.notEqual(guard.status().pause, null);
+});
+
+test("after a pause ends, usage is read again for an hour", async () => {
+  const { guard, ports, world, clock, settings, afterReset } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 }, idleParents());
+  await guard.configure(settings);
+  await guard.connect(ports);
+  const resetsAt = START + 90 * MIN;
+  // Hidden growth starts a pause with nobody to message.
+  await guard.onTurnAfter({ id: "p", provider: "claude" }, null);
+  for (const [minute, pct] of [
+    [5, 90.5],
+    [10, 92],
+  ] as const) {
+    clock.now = START + minute * MIN;
+    world.usage = new Map([["Claude", reading(clock.now, pct, resetsAt)]]);
+    await guard.tick();
+  }
+  assert.notEqual(guard.status().pause, null);
+  clock.now = resetsAt + MIN;
+  afterReset();
+  await guard.tick();
+  assert.equal(guard.status().pause, null);
+  const polls = world.polls;
+  clock.now = resetsAt + 10 * MIN;
+  world.usage = new Map([["Claude", reading(clock.now, 3, resetsAt + 300 * MIN)]]);
+  await guard.tick();
+  assert.equal(world.polls, polls + 1);
 });

@@ -36,6 +36,12 @@ export interface GuardAgent {
   awaitingPermission?: boolean;
 }
 
+/** A Claude subagent as Paseo reports it: `status` from an upsert, or `seen` from a line of its timeline. */
+export type SubagentUpdate =
+  | { kind: "status"; id: string; parentAgentId: string; status: string; startedAt: number }
+  | { kind: "seen"; id: string; parentAgentId: string }
+  | { kind: "remove"; id: string };
+
 /** What the guard needs from Paseo; index.server.ts adapts the SDK to it. */
 export interface GuardPorts {
   /** Agents that are not archived. */
@@ -71,6 +77,19 @@ const NOT_A_LIMIT = /insufficient[_ ]quota|credit[_ ]balance|billing|context[_ ]
 const EXHAUSTED_PCT = 99.5;
 /** A turn that starts this soon after a wrap-up message was most likely started by that message. */
 const RESTEER_AFTER_MS = 3 * MINUTE;
+/** How long after the last visible Claude work the guard keeps reading usage with nothing running. */
+const QUIET_POLL_MS = 60 * MINUTE;
+/** Readings this long after the last visible work that still grow show work the guard cannot see. */
+const HIDDEN_AFTER_MS = 2 * MINUTE;
+/** A subagent that said nothing for this long is taken as gone: its end was missed. */
+const SUBAGENT_STALE_MS = 6 * 60 * MINUTE;
+
+interface Subagent {
+  parentAgentId: string;
+  running: boolean;
+  startedAt: number;
+  seenAt: number;
+}
 
 export interface TurnFailure {
   message: string;
@@ -104,6 +123,8 @@ export function stopMessage(windowId: WindowId, resetsAt: number, restart: boole
   const window = windowId === "five_hour" ? "5-hour" : "weekly";
   return (
     `The Claude ${window} usage limit is close; it resets at ${new Date(resetsAt).toISOString()}. ` +
+    "Stop the background agents, workflows and monitors you started (TaskStop), and start no new ones: " +
+    "they keep using the limit after your turn ends. Note what you stopped, so it can be started again later. " +
     "Finish the step you are on, leave the work in a state you can resume from, and end your turn. " +
     "Do not start new work." +
     (restart ? " You will be resumed after the reset." : "")
@@ -124,12 +145,25 @@ export class Guard {
   private ownTurns = new Set<string>();
   /** When each agent last got the wrap-up message. */
   private steeredAt = new Map<string, number>();
+  /** Idle agents sent the one follow-up wrap-up message of this pause for subagents still running. */
+  private followedUp = new Set<string>();
+  /** The agent whose turn met the limit and started this pause: messages would only meet it again. */
+  private limited: string | null = null;
   /** Running agents marked for the pause but not yet steered, because a permission request waits. */
   private deferred = new Set<string>();
   /** Windows the user resumed by hand: no new pause for them until that reset (in memory only). */
   private resumed = new Map<WindowId, number>();
+  /** Claude subagents by id, from Paseo's subagent updates. */
+  private subagents = new Map<string, Subagent>();
+  /** When a Claude turn or subagent was last seen working. */
+  private lastActiveAt: number;
+  /** When usage last grew with nothing visible running. */
+  private hiddenAt = 0;
   private stopped = false;
   private runningAgents = 0;
+  private runningSubagents = 0;
+  /** Running agents plus running subagents, as decide() counts them. */
+  private activeCount = 0;
   private countedAt = 0;
   private note: string | null = null;
   private lastWarnAt = 0;
@@ -143,6 +177,8 @@ export class Guard {
     this.options = options;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    // Subagents that ran before a plugin start are unknown: read usage for a while to notice them.
+    this.lastActiveAt = this.now();
   }
 
   get enabled(): boolean {
@@ -172,6 +208,8 @@ export class Guard {
     this.settings = settings;
     if (was === this.enabled) return Promise.resolve();
     this.options.log(`guard ${this.enabled ? "on" : "off"}`);
+    // Subagents that started while it was off are unknown: read usage for a while to notice them.
+    if (this.enabled) this.lastActiveAt = this.now();
     if (this.enabled) return this.run(() => this.restore());
     return this.run(() => this.forget());
   }
@@ -219,6 +257,8 @@ export class Guard {
     this.pause = null;
     this.deferred.clear();
     this.resumed.clear();
+    // Updates stop while the guard is off, so what is known now would go stale.
+    this.subagents.clear();
     const ids = [...this.marked.keys()];
     this.marked.clear();
     for (const id of ids) await this.attempt(`clearing ${id}`, async () => this.ports?.setMarker(id, null));
@@ -258,12 +298,14 @@ export class Guard {
   /**
    * Asks Paseo's cache when the reading is 5 minutes old, at most every 5 minutes. A login whose
    * pushes stopped ages the merged reading too, so this also refreshes it. A failed or empty poll
-   * (Paseo backs off after a 429) keeps the last reading, which ages until the guard warns.
+   * (Paseo backs off after a 429) keeps the last reading, which ages until the guard warns. A poll
+   * before `after` (a reset) does not count against the five minutes.
    */
-  private async poll(): Promise<void> {
+  private async poll(after = -Infinity): Promise<void> {
     const now = this.now();
     const reading = this.reading();
-    if ((reading && now - reading.at < POLL_AFTER_MS) || now - this.lastPollAt < POLL_AFTER_MS) return;
+    const recentPoll = this.lastPollAt >= after && now - this.lastPollAt < POLL_AFTER_MS;
+    if ((reading && reading.at >= after && now - reading.at < POLL_AFTER_MS) || recentPoll) return;
     this.lastPollAt = now;
     let polled = new Map<string, Reading>();
     await this.attempt("reading usage", async () => {
@@ -275,6 +317,36 @@ export class Guard {
     }
   }
 
+  /**
+   * A Claude subagent started, ended or wrote to its timeline. Background subagents outlive their
+   * parent's turn: the parent is idle while they use the limit.
+   */
+  onSubagent(update: SubagentUpdate): void {
+    const now = this.now();
+    if (update.kind === "remove") {
+      this.subagents.delete(update.id);
+      return;
+    }
+    const known = this.subagents.get(update.id);
+    if (update.kind === "seen") {
+      // Only refreshes a running one: a line after its end, or a replay, must not bring it back.
+      // A subagent known only from such lines (one from before a plugin start) is left to hiddenWork().
+      if (known?.running) known.seenAt = now;
+    } else {
+      const running = update.status === "running";
+      if (running && !known) {
+        this.options.log(`subagent ${update.id} of ${update.parentAgentId} started`);
+      }
+      this.subagents.set(update.id, {
+        parentAgentId: update.parentAgentId,
+        running,
+        startedAt: known?.startedAt ?? update.startedAt,
+        seenAt: now,
+      });
+    }
+    if (this.subagents.get(update.id)?.running) this.lastActiveAt = now;
+  }
+
   /** Once a minute from index.server.ts. */
   tick(): Promise<void> {
     if (!this.enabled || !this.ports) return Promise.resolve();
@@ -283,21 +355,72 @@ export class Guard {
         await this.lift(false);
         return;
       }
-      const agents = await this.listRunning();
-      if (this.pausing()) await this.stopDeferred(agents);
-      if (agents.length > 0) await this.poll();
-      await this.evaluate(agents.length);
+      const active = await this.listActive();
+      if (this.pausing()) {
+        await this.stopDeferred(active.running);
+        await this.stopNewSubagents(active.idleWithSubagents);
+      }
+      // With nothing running, usage is read for a while after the last work, not during a pause.
+      const quiet = !this.pause && this.now() - Math.max(this.lastActiveAt, this.hiddenAt) < QUIET_POLL_MS;
+      if (active.count > 0 || quiet) await this.poll();
+      await this.evaluate(active.count);
     });
   }
 
-  /** The running Claude agents; also counts them for evaluate() and status(). */
-  private async listRunning(): Promise<GuardAgent[]> {
-    const agents = (await this.ports!.listAgents()).filter(
-      (agent) => isClaude(agent.provider) && agent.status === "running",
-    );
-    this.runningAgents = agents.length;
-    this.countedAt = this.now();
-    return agents;
+  /**
+   * The running Claude agents, and the idle ones whose background subagents still run. `count`, for
+   * decide(), adds up running agents and running subagents, since each burns usage.
+   */
+  private async listActive(): Promise<{ running: GuardAgent[]; idleWithSubagents: GuardAgent[]; count: number }> {
+    const now = this.now();
+    const agents = (await this.ports!.listAgents()).filter((agent) => isClaude(agent.provider));
+    const open = new Map(agents.filter((agent) => agent.status !== "closed").map((agent) => [agent.id, agent]));
+    // A subagent that ended, or whose parent is gone or closed, or that was silent for hours, is dropped.
+    const perParent = new Map<string, number>();
+    for (const [id, subagent] of this.subagents) {
+      if (!subagent.running || !open.has(subagent.parentAgentId) || now - subagent.seenAt > SUBAGENT_STALE_MS) {
+        this.subagents.delete(id);
+        continue;
+      }
+      perParent.set(subagent.parentAgentId, (perParent.get(subagent.parentAgentId) ?? 0) + 1);
+    }
+    const running = agents.filter((agent) => agent.status === "running");
+    const idleWithSubagents = [...open.values()].filter((agent) => agent.status !== "running" && perParent.has(agent.id));
+    const subagents = [...perParent.values()].reduce((sum, n) => sum + n, 0);
+    this.runningAgents = running.length;
+    this.runningSubagents = subagents;
+    this.activeCount = running.length + subagents;
+    this.countedAt = now;
+    if (this.activeCount > 0) this.lastActiveAt = now;
+    return { running, idleWithSubagents, count: this.activeCount };
+  }
+
+  /** The start of the newest running subagent of an agent, or -Infinity. */
+  private newestSubagent(agentId: string): number {
+    let newest = -Infinity;
+    for (const subagent of this.subagents.values()) {
+      if (subagent.parentAgentId === agentId && subagent.running) newest = Math.max(newest, subagent.startedAt);
+    }
+    return newest;
+  }
+
+  /**
+   * Usage that grew by a percent or more between readings taken after the last visible work: a
+   * subagent the guard did not hear of (one started before the plugin), or another Claude client.
+   */
+  private hiddenWork(): boolean {
+    const since = this.lastActiveAt + HIDDEN_AFTER_MS;
+    for (const id of WINDOW_IDS) {
+      const samples = this.history[id].filter((sample) => sample.at >= since);
+      if (samples.length >= 2 && samples[samples.length - 1]!.usedPct - samples[0]!.usedPct >= 1) {
+        if (this.now() - this.hiddenAt > 30 * MINUTE) {
+          this.options.log(`${id} usage grows with no Claude agent or subagent seen running`);
+        }
+        this.hiddenAt = this.now();
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Steers the agents whose permission request is now answered; those whose turn ended need nothing. */
@@ -312,11 +435,10 @@ export class Guard {
     }
   }
 
-  private async evaluate(running?: number): Promise<void> {
+  private async evaluate(active?: number): Promise<void> {
     if (!this.enabled || !this.ports || this.pause) return;
     // Pushed readings come once per query of every agent; a count up to 30 s old does for them.
-    const count =
-      running ?? (this.now() - this.countedAt < 30_000 ? this.runningAgents : (await this.listRunning()).length);
+    let count = active ?? (this.now() - this.countedAt < 30_000 ? this.activeCount : (await this.listActive()).count);
     const reading = this.reading();
     const now = this.now();
     const age = reading ? now - reading.at : Infinity;
@@ -329,6 +451,8 @@ export class Guard {
       return;
     }
     this.note = null;
+    // Work the guard cannot see still uses the limit: pause for it as for one agent.
+    if (count === 0 && this.hiddenWork()) count = 1;
     for (const id of WINDOW_IDS) {
       const window = reading.windows[id];
       if (!window || window.resetsAt <= now) continue;
@@ -354,13 +478,18 @@ export class Guard {
   }
 
   /**
-   * Asks every running Claude agent to wrap up; idle agents are left alone, since a message would
-   * start a turn. An agent waiting for a permission is marked now and steered once it is answered,
-   * because a steer denies the pending request. `except` is an agent whose turn just ended.
+   * Asks every running Claude agent to wrap up. Idle agents are left alone, since a message would
+   * start a turn, except those whose background subagents still run (`stopIdleWithSubagents`): their
+   * turn costs less than the subagents. An agent waiting for a permission is marked now and steered
+   * once it is answered, because a steer denies the pending request. `except` is an agent whose turn
+   * just ended.
    */
   private async begin(windowId: WindowId, resetsAt: number, usedPct: number, except?: string): Promise<void> {
-    const agents = (await this.listRunning()).filter((agent) => agent.id !== except);
+    const active = await this.listActive();
+    const agents = active.running.filter((agent) => agent.id !== except);
     this.pause = { windowId, resetsAt, since: this.now() };
+    this.followedUp.clear();
+    this.limited = except ?? null;
     for (const agent of agents) {
       if (agent.awaitingPermission) {
         await this.attempt(`marking ${agent.id}`, () => this.mark(agent.id, "stopping"));
@@ -368,21 +497,55 @@ export class Guard {
         this.options.log(`${agent.id} waits for a permission; asked to wrap up once it is answered`);
       } else await this.attempt(`stopping ${agent.id}`, () => this.stop(agent.id));
     }
+    let idle = 0;
+    if (this.settings!.stopIdleWithSubagents) {
+      for (const agent of active.idleWithSubagents) {
+        if (agent.id !== except && (await this.attempt(`stopping ${agent.id}`, () => this.stop(agent.id, "queue")))) idle++;
+      }
+    }
     const when = new Date(resetsAt).toISOString();
-    this.options.notify(
-      "Claude agents paused",
-      `${windowId === "five_hour" ? "5-hour" : "Weekly"} usage at ${usedPct}%: ${agents.length} running agents asked to wrap up until ${when}.`,
-      `pause-${resetsAt}`,
-    );
+    const usage = `${windowId === "five_hour" ? "5-hour" : "Weekly"} usage at ${usedPct}%`;
+    const body =
+      agents.length + idle > 0
+        ? `${usage}: ${agents.length} running agents${idle ? ` and ${idle} idle agents with background subagents` : ""} asked to wrap up until ${when}.`
+        : active.count > 0
+          ? `${usage}: ${active.count} background subagents of idle agents run, which are not messaged (switched off); turns that start are asked to wrap up until ${when}.`
+          : `${usage} and growing with no Claude agent seen working: turns that start are asked to wrap up until ${when}.`;
+    this.options.notify("Claude agents paused", body, `pause-${resetsAt}`);
   }
 
-  private async stop(agentId: string): Promise<void> {
+  /**
+   * During the pause, an idle agent whose subagents still run gets the message again: at once for a
+   * subagent started after its last wrap-up message (one it started while wrapping up, say), and
+   * once per pause, three minutes after that message, for older ones it did not stop. Not near the
+   * reset, as for new turns.
+   */
+  private async stopNewSubagents(idle: GuardAgent[]): Promise<void> {
+    if (!this.settings!.stopIdleWithSubagents || this.pause!.resetsAt - this.now() <= 2 * MINUTE) return;
+    for (const agent of idle) {
+      if (agent.id === this.limited) continue;
+      const steeredAt = this.steeredAt.get(agent.id) ?? -Infinity;
+      const newer = this.newestSubagent(agent.id) > steeredAt;
+      const ignored = !this.followedUp.has(agent.id) && this.now() - steeredAt >= RESTEER_AFTER_MS;
+      if (!newer && !ignored) continue;
+      // Either way this is the follow-up: subagents it then leaves running get no third message.
+      this.followedUp.add(agent.id);
+      await this.attempt(`stopping ${agent.id}`, () => this.stop(agent.id, "queue"));
+    }
+  }
+
+  /** Sends the wrap-up message: a steer into a running turn, or queued to an idle agent, starting a turn. */
+  private async stop(agentId: string, behavior: "steer" | "queue" = "steer"): Promise<void> {
     const pause = this.pause!;
     this.deferred.delete(agentId);
-    await this.mark(agentId, "stopping");
+    // A follow-up to an agent already paused keeps its phase, so its turn does not bring a second /compact.
+    const phase = this.marked.get(agentId)?.phase;
+    if (!(behavior === "queue" && (phase === "paused" || phase === "compacting"))) await this.mark(agentId, "stopping");
     this.steeredAt.set(agentId, this.now());
-    await this.ports!.send(agentId, stopMessage(pause.windowId, pause.resetsAt, this.settings!.restartEnabled), "steer");
-    this.options.log(`asked ${agentId} to wrap up`);
+    await this.ports!.send(agentId, stopMessage(pause.windowId, pause.resetsAt, this.settings!.restartEnabled), behavior);
+    this.options.log(
+      behavior === "steer" ? `asked ${agentId} to wrap up` : `asked idle ${agentId} to stop its background subagents`,
+    );
   }
 
   private async mark(agentId: string, phase: Marker["phase"]): Promise<void> {
@@ -402,6 +565,7 @@ export class Guard {
 
   onTurnBefore(agent: { id: string; provider: string }): Promise<void> {
     if (!this.enabled || !isClaude(agent.provider)) return Promise.resolve();
+    this.lastActiveAt = this.now();
     return this.run(async () => {
       if (this.ownTurns.delete(agent.id)) return;
       // A steer that reached an agent just after its turn ended starts this turn; it already
@@ -421,6 +585,7 @@ export class Guard {
 
   onTurnAfter(agent: { id: string; provider: string }, failure: TurnFailure | null): Promise<void> {
     if (!this.enabled || !isClaude(agent.provider)) return Promise.resolve();
+    this.lastActiveAt = this.now();
     return this.run(async () => {
       if (!this.ports) return;
       this.deferred.delete(agent.id);
@@ -479,7 +644,7 @@ export class Guard {
     let blockedAt: number | null = null;
     if (!force && this.settings!.restartEnabled && pause?.windowId !== "weekly") {
       // All agents are paused, so no reading was pushed lately; ask Paseo's cache.
-      await this.poll();
+      await this.poll(pause?.resetsAt);
       const reading = this.reading();
       if (!reading || this.now() - reading.at > STALE_MS) {
         // The weekly window decides the restart; without a reading it waits, and the tick retries.
@@ -498,6 +663,10 @@ export class Guard {
     this.pause = null;
     this.note = null;
     this.deferred.clear();
+    this.followedUp.clear();
+    this.limited = null;
+    // A new window: watch it for an hour, as after a start, for work that went on through the pause.
+    this.lastActiveAt = this.now();
     const due = [...this.marked].filter(([, marker]) => force || marker.phase !== "held");
     if (!force && (!this.settings!.restartEnabled || blockedAt !== null)) {
       if (blockedAt !== null) {
@@ -555,7 +724,7 @@ export class Guard {
       if (!window || window.resetsAt <= now) continue;
       const rate = burnRate(this.history[id], window, WINDOW_MS[id], now);
       // Counted with the agents about to restart, whose margin applies once they run.
-      const agents = Math.max(1, this.runningAgents + this.marked.size);
+      const agents = Math.max(1, this.activeCount + this.marked.size);
       const decision = decide(window, rate, now - reading.at, agents, this.threshold(), now);
       if (window.usedPct >= decision.thresholdPct) this.resumed.set(id, window.resetsAt);
     }
@@ -570,7 +739,7 @@ export class Guard {
   status(): GuardStatus {
     const now = this.now();
     const reading = this.reading();
-    const count = this.runningAgents;
+    const count = this.activeCount;
     const windows = WINDOW_IDS.flatMap((id) => {
       const window = reading?.windows[id];
       // A window past its reset has started again; its old numbers would mislead.
@@ -583,6 +752,7 @@ export class Guard {
           usedPct: window.usedPct,
           resetsAt: new Date(window.resetsAt).toISOString(),
           thresholdPct: decision.thresholdPct,
+          compactionPct: decision.compactionPct,
           ratePctPerMin: Math.round(rate * 100) / 100,
           runsOutAt: decision.runsOutAt === null ? null : new Date(decision.runsOutAt).toISOString(),
         },
@@ -592,7 +762,8 @@ export class Guard {
       enabled: this.enabled,
       connected: this.connected,
       readingAt: reading ? new Date(reading.at).toISOString() : null,
-      runningAgents: count,
+      runningAgents: this.runningAgents,
+      runningSubagents: this.runningSubagents,
       windows,
       pause: this.pause
         ? {

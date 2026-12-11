@@ -36,7 +36,7 @@ write settings, so a small settings screen edits it. The version is still 1: set
 keys, which the schema drops, and the guard's keys have defaults, so a saved label choice survives both updates.
 Settings that are invalid when read leave the label as it is, off after a start.
 
-## Usage guard (0.3.0)
+## Usage guard (0.3.0, subagents and compaction reserve in 0.4.0)
 
 The goal: running Claude agents should not hit the subscription's 5-hour or weekly limit mid-turn, and should carry on
 by themselves after the reset, at as low a cost as possible.
@@ -72,16 +72,54 @@ divided by the time since the window began, and a least-squares slope over the l
 at least five. Usage comes in whole percents, so a short slope alone read 0 %/min in a live check while three agents
 were working.
 
-- **Adaptive** (default): the threshold is `100 − r × (age of the reading + 5 min of wind-down) − (1 + 0.5 × agents)%`,
-  the margin capped at 5%, the threshold held between 50% and 98%. The guard pauses when the usage reaches it and the
+- **Adaptive** (default): the threshold is `100 − r × (age of the reading + 5 min of wind-down) − (1 + 0.5 × running agents and subagents)%`,
+  the margin capped at 5%, the threshold held between 50% and 98%. When the reset comes more than 50 minutes after the
+  agents stop (now plus the wind-down), the reserve also keeps one compaction for each running agent and subagent,
+  each costing 2 minutes of its share of the burn rate: `agents × (r / agents) × 2 min`, that is `2 min × r`, since
+  the rate already grows with the number of agents. Subagents are stopped rather than compacted; their share stays as
+  margin. In a long pause the caches expire and the agents are compacted (by
+  `compactBeforePause`, or by Auto Compact for Claude after 55 idle minutes), which uses the window too. The 2 min come
+  from 113 compactions in this host's transcripts (2026-12-04 to 11), weighted by API price (input 1, cache write 1.25,
+  cache read 0.1, output 5): a compaction reads the whole context (median 309k tokens, p90 371k) and writes a summary
+  (median 4.4k tokens), which with a cold cache costs up to 1.7 minutes (p90) of an active agent (median 234k weighted
+  tokens a minute), and with a warm one about 0.25. The status shows this part of the reserve. The guard pauses when the usage reaches it and the
   projected run-out comes before the reset (or the usage is at 98%).
 - **Fixed**: pauses at the percent set: the screen offers 70–97%, the settings accept 50–99%.
 
-Both need a running Claude agent, and the reset more than five minutes away. A reading older than 15 minutes, or none,
+Both need work, and the reset more than five minutes away. Work counts as running Claude agents plus running Claude
+subagents (see below); with neither, usage that grew by a percent or more between readings taken more than two minutes
+after the last visible work counts as one agent. A reading older than 15 minutes, or none,
 pauses nothing: the guard notifies at most every 30 minutes instead.
 
 Stopping as late as is safe matters: the prompt cache lives at most an hour, so the shorter the pause, the likelier a
 warm cache at the restart.
+
+### Background subagents
+
+Claude Code's background subagents (the Agent tool with `run_in_background`) and workflows outlive the turn that started
+them. Their agent is `idle` in Paseo while they use the limit, and when one finishes, its notification starts a new turn.
+On 2026-12-09, 10 and 11 this overran the limit with the guard on: the parents sat idle between turns, so the guard saw no
+running agent and paused late (at 100% and 98%), or it paused on time but the subagents ran on after the parents' turns
+ended. On 2026-12-11 an agent even launched a new background subagent 24 s after the wrap-up message.
+
+- Paseo keeps them apart from `backgroundWork`, which lists only shells and monitors (0.19.3 and 0.20.3)
+  (`providers/claude/background-work.js` drops the subagent and workflow task types). The guard follows
+  `agent.provider_subagents.update` while it is on, an event `observeEvents` accepts with `workspace.read`; the daemon
+  sends each subagent's status changes for every agent (`session.js`, `forwardProviderSubagentUpdate`), and timeline
+  lines to clients that take them, which the guard counts as a sign of life.
+- There is no list call for plugins, and Paseo sends a status only when it changes, so subagents already running at a
+  plugin start, or when the guard is switched on, stay unknown; only the growth of usage shows them (below). A timeline
+  line only refreshes a subagent known to run, so a late line cannot bring back one that ended. A subagent whose end was
+  missed is dropped after six silent hours, or when its parent is closed or gone.
+- The wrap-up message asks the agent to stop its background agents, workflows and monitors (TaskStop) and to start none.
+  Plugins cannot stop a subagent themselves: Paseo's background-work stop covers shells only.
+- `stopIdleWithSubagents` (on): at the pause, an idle agent with running subagents gets the wrap-up message, queued, which
+  starts a turn. During the pause, an idle agent whose subagents still run gets it again: at once for a subagent started
+  after its last wrap-up message, and once per pause, three minutes after that message, for older subagents it did not
+  stop. Not in the last two minutes before the reset, and not for an agent whose own turn met the limit.
+- With nothing visible running, the guard keeps reading Paseo's cache for an hour after the last turn or subagent, after
+  the guard is switched on, and after a pause ends: at most one usage request every five minutes, as while agents run,
+  and none during a pause.
 
 ### Pausing
 
@@ -90,7 +128,8 @@ Paseo has no cancel for plugins, and turn hooks only notify, so a turn cannot be
 - Each running Claude agent gets a wrap-up message as a **steer** into its turn: finish the step, leave the work
   resumable, end the turn. It gets the marker `claudeEnhancements.pause` in its metadata, with the window, the reset and
   the phase (`stopping`, `compacting`, `paused`).
-- **Idle agents get nothing.** A message would start a turn, and pay the prefill the guard exists to save.
+- **Idle agents get nothing,** except those with running background subagents (above). A message would start a turn,
+  and pay the prefill the guard exists to save.
 - **An agent waiting for a permission is marked, not steered.** In 0.19.3 a steer from a plugin denies the agent's
   pending permission requests (`session.js` sets `clearPendingPermissions`; the Claude provider's `steerActiveTurn`
   calls `denyPendingPermissionsSupersededBySteer`). The guard steers it at the first tick after the request is
@@ -175,7 +214,7 @@ its reasons are in this file at the tag `claude-enhancements-v0.1.1`.
 | `server/label.ts` | the change to the open request |
 | `server/usage.ts` | readings, burn rate and the pause decision |
 | `server/guard.ts` | the guard: pause, markers, restart |
-| `server/paseo-ports.ts` | the guard's access to Paseo: agents, usage, messages, metadata |
+| `server/paseo-ports.ts` | the guard's access to Paseo: agents, usage, subagents, messages, metadata |
 | `index.server.ts` | wiring: settings, hooks, calls, timer, cleanup |
 | `client/settings-screen.tsx`, `index.client.tsx` | settings screen and the guard's status |
 
