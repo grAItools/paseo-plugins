@@ -1,7 +1,7 @@
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import { Guard } from "./server/guard.ts";
 import { labelRequest } from "./server/label.ts";
-import { observeClaudeUsage, paseoPorts } from "./server/paseo-ports.ts";
+import { observeClaudeUsage, observeSubagents, paseoPorts } from "./server/paseo-ports.ts";
 import { guardConnectRpc, guardResumeRpc, guardStatusRpc } from "./shared/guard.ts";
 import { settingsDefinition } from "./shared/settings.ts";
 
@@ -33,15 +33,24 @@ export default function contribute(server: PluginServerContext) {
   let client: PluginHandlerContext["paseo"] | null = null;
   let releaseUsage: (() => void) | null = null;
   let stopped = false;
-  // Usage events only while the guard is on: with a listener, Paseo does more work per event.
+  // Usage and subagent events only while the guard is on: with a listener, Paseo does more work per event.
   const syncUsage = () => {
     if (stopped || !client || guard.enabled === (releaseUsage !== null)) return;
     if (guard.enabled) {
-      releaseUsage = observeClaudeUsage(
+      const usage = observeClaudeUsage(
         client,
         (key, reading) => void guard.onReport(key, reading),
         (error) => log(`usage events failed: ${String(error)}`),
       );
+      const subagents = observeSubagents(
+        client,
+        (update) => guard.onSubagent(update),
+        (error) => log(`subagent events failed: ${String(error)}`),
+      );
+      releaseUsage = () => {
+        usage();
+        subagents();
+      };
     } else {
       releaseUsage?.();
       releaseUsage = null;

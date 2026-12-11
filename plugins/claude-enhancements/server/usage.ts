@@ -97,6 +97,19 @@ export function burnRate(history: readonly Sample[], window: WindowReading, wind
 export const WINDOW_MS: Record<WindowId, number> = { five_hour: 5 * 60 * MINUTE, weekly: 7 * 24 * 60 * MINUTE };
 /** Time an agent takes to finish its step after the wrap-up message. */
 export const WIND_DOWN_MS = 5 * MINUTE;
+/**
+ * A reset this long after the agents stop leaves time for their caches to expire and for them to be
+ * compacted while paused (by the guard, or by Auto Compact for Claude after 55 idle minutes).
+ */
+export const COMPACTION_GAP_MS = 50 * MINUTE;
+/**
+ * What one compaction costs, in minutes of one agent's work. From 113 compactions in this host's
+ * transcripts (2026-12-04 to 11), weighted by API price (input 1, cache write 1.25, cache read 0.1,
+ * output 5): a compaction reads the whole context (median 309k tokens, p90 371k) and writes a summary
+ * (median 4.4k), so a cold cache costs up to 1.7 minutes (p90) of an active agent (median 234k a
+ * minute), a warm one about 0.25. Rounded up to cover the cold case.
+ */
+export const COMPACTION_AGENT_MINUTES = 2;
 /** Older readings make the guard warn instead of acting. */
 export const STALE_MS = 15 * MINUTE;
 export const MIN_THRESHOLD = 50;
@@ -107,6 +120,8 @@ export type ThresholdSettings = { mode: "adaptive" } | { mode: "fixed"; pct: num
 export interface Decision {
   /** The usage at which the guard pauses this window. */
   thresholdPct: number;
+  /** Percent of the window the adaptive threshold keeps for compacting the paused agents; 0 when none. */
+  compactionPct: number;
   /** Percent per minute. */
   ratePctPerMin: number;
   /** Epoch ms when usage reaches 100% at this rate, or null when it does not grow. */
@@ -117,8 +132,9 @@ export interface Decision {
 /**
  * Adaptive: keep in reserve what the running agents burn while the reading ages and while they wind
  * down, plus a margin that grows with their number; pause once less is left, unless the window
- * resets before it would run out. Fixed: pause at the given percent, unless the reset is closer
- * than the wind-down.
+ * resets before it would run out. When the reset comes more than 50 minutes after they stop, also
+ * keep one compaction for each running agent and subagent. Fixed: pause at the given percent,
+ * unless the reset is closer than the wind-down.
  */
 export function decide(
   window: WindowReading,
@@ -131,7 +147,12 @@ export function decide(
   const remaining = Math.max(0, 100 - window.usedPct);
   const runsOutAt = ratePctPerMin > 0 ? now + (remaining / ratePctPerMin) * MINUTE : null;
   const margin = Math.min(5, 1 + 0.5 * runningAgents);
-  const reserve = ratePctPerMin * ((Math.max(0, readingAgeMs) + WIND_DOWN_MS) / MINUTE) + margin;
+  // `runningAgents` counts agents and subagents; each burns its share of the rate.
+  const agents = Math.max(1, runningAgents);
+  const perAgent = ratePctPerMin / agents;
+  const longPause = window.resetsAt - (now + WIND_DOWN_MS) > COMPACTION_GAP_MS;
+  const compactionPct = longPause ? Math.round(agents * perAgent * COMPACTION_AGENT_MINUTES * 10) / 10 : 0;
+  const reserve = ratePctPerMin * ((Math.max(0, readingAgeMs) + WIND_DOWN_MS) / MINUTE) + margin + compactionPct;
   const thresholdPct =
     settings.mode === "fixed"
       ? settings.pct
@@ -142,5 +163,5 @@ export function decide(
     above &&
     window.resetsAt - now > WIND_DOWN_MS &&
     (settings.mode === "fixed" || runsOutAt === null || runsOutAt < window.resetsAt || window.usedPct >= MAX_THRESHOLD);
-  return { thresholdPct, ratePctPerMin, runsOutAt, pause };
+  return { thresholdPct, compactionPct: settings.mode === "fixed" ? 0 : compactionPct, ratePctPerMin, runsOutAt, pause };
 }

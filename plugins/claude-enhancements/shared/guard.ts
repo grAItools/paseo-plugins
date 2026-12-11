@@ -6,6 +6,8 @@ const WindowStatus = z.object({
   usedPct: z.number(),
   resetsAt: z.string(),
   thresholdPct: z.number(),
+  /** Part of the adaptive reserve kept for compacting the paused agents. */
+  compactionPct: z.number(),
   ratePctPerMin: z.number(),
   runsOutAt: z.string().nullable(),
 });
@@ -16,6 +18,8 @@ export const GuardStatus = z.object({
   connected: z.boolean(),
   readingAt: z.string().nullable(),
   runningAgents: z.number(),
+  /** Claude subagents running in the background, also of idle agents. */
+  runningSubagents: z.number(),
   windows: z.array(WindowStatus),
   pause: z.object({ windowId: z.enum(["five_hour", "weekly"]), resetsAt: z.string(), since: z.string() }).nullable(),
   pausedAgents: z.number(),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addSample, burnRate, decide, fullest, readWindows, WINDOW_MS } from "./usage.ts";
+import { addSample, burnRate, COMPACTION_AGENT_MINUTES, decide, fullest, readWindows, WINDOW_MS } from "./usage.ts";
 
 const MIN = 60_000;
 const NOW = Date.parse("2026-12-09T16:00:00Z");
@@ -55,7 +55,8 @@ test("a new reset time starts the history again", () => {
 });
 
 test("adaptive: the threshold leaves what the agents burn while winding down", () => {
-  const window = { usedPct: 80, resetsAt: NOW + 120 * MIN };
+  // The reset 35 min after the wind-down: too close for a compaction reserve.
+  const window = { usedPct: 80, resetsAt: NOW + 40 * MIN };
   // 1%/min, a fresh reading, 2 agents: 5 min of wind-down + 2% margin = 7% → threshold 93%.
   const calm = decide(window, 1, 0, 2, { mode: "adaptive" }, NOW);
   assert.equal(calm.thresholdPct, 93);
@@ -94,4 +95,28 @@ test("the adaptive threshold stays between 50% and 98%", () => {
   const window = { usedPct: 10, resetsAt: NOW + 200 * MIN };
   assert.equal(decide(window, 20, 0, 1, { mode: "adaptive" }, NOW).thresholdPct, 50);
   assert.equal(decide(window, 0, 0, 0, { mode: "adaptive" }, NOW).thresholdPct, 98);
+});
+
+test("adaptive: a reset over 50 min after the stop keeps one compaction per running agent and subagent", () => {
+  // 3 agents and subagents burn 1.5%/min together, 0.5%/min each: 3 compactions of 2 min each = 3%.
+  const near = { usedPct: 80, resetsAt: NOW + 55 * MIN };
+  const far = { usedPct: 80, resetsAt: NOW + 56 * MIN };
+  const withoutReserve = decide(near, 1.5, 0, 3, { mode: "adaptive" }, NOW);
+  const withReserve = decide(far, 1.5, 0, 3, { mode: "adaptive" }, NOW);
+  assert.equal(withoutReserve.compactionPct, 0);
+  assert.equal(withReserve.compactionPct, 3 * 0.5 * COMPACTION_AGENT_MINUTES);
+  assert.equal(withoutReserve.thresholdPct, 100 - 1.5 * 5 - 2.5);
+  assert.equal(withReserve.thresholdPct, withoutReserve.thresholdPct - 3);
+  // The same usage pauses only with the reserve.
+  const at = withReserve.thresholdPct + 1;
+  assert.equal(decide({ ...far, usedPct: at }, 1.5, 0, 3, { mode: "adaptive" }, NOW).pause, true);
+  assert.equal(decide({ ...near, usedPct: at }, 1.5, 0, 3, { mode: "adaptive" }, NOW).pause, false);
+});
+
+test("the compaction reserve is 2 minutes of the total burn, which grows with the agents; fixed mode has none", () => {
+  const window = { usedPct: 50, resetsAt: NOW + 120 * MIN };
+  assert.equal(decide(window, 0.4, 0, 1, { mode: "adaptive" }, NOW).compactionPct, 0.8);
+  assert.equal(decide(window, 1.6, 0, 4, { mode: "adaptive" }, NOW).compactionPct, 3.2);
+  assert.equal(decide(window, 1.6, 0, 4, { mode: "fixed", pct: 90 }, NOW).compactionPct, 0);
+  assert.equal(decide(window, 1.6, 0, 4, { mode: "fixed", pct: 90 }, NOW).thresholdPct, 90);
 });

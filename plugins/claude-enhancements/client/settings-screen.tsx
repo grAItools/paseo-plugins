@@ -65,14 +65,14 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
         <SettingsCard>
           <SettingsSwitch
             label="Pause agents before the usage limit"
-            hint="Asks running Claude agents to wrap up before the 5-hour or weekly limit. Idle agents are left alone."
+            hint="Asks running Claude agents to wrap up, and to stop their background agents, before the 5-hour or weekly limit."
             value={values.guardEnabled}
             disabled={settings.saving}
             onValueChange={(guardEnabled) => save({ guardEnabled })}
           />
           <SettingsSelect
             label="Threshold"
-            hint="Adaptive keeps in reserve what the running agents burn while they wind down."
+            hint="Adaptive keeps in reserve what the running agents and subagents burn while they wind down, and one compaction each when the reset is over 50 minutes after they stop."
             value={values.thresholdMode}
             options={[
               { label: "Adaptive", value: "adaptive" },
@@ -96,6 +96,13 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
             value={values.steerNewTurns}
             disabled={settings.saving}
             onValueChange={(steerNewTurns) => save({ steerNewTurns })}
+          />
+          <SettingsSwitch
+            label="Wake idle agents with background subagents"
+            hint="At a pause, an idle agent whose background subagents still run gets the wrap-up message too, which starts a short turn, so it stops them. Other idle agents are left alone."
+            value={values.stopIdleWithSubagents}
+            disabled={settings.saving}
+            onValueChange={(stopIdleWithSubagents) => save({ stopIdleWithSubagents })}
           />
           <SettingsSwitch
             label="Compact before a long pause"
@@ -186,14 +193,18 @@ function statusRows(status: GuardStatus): { label: string; hint: string }[] {
   const rows = status.windows.map((quota) => ({
     label: `${windowName(quota.id)}: ${quota.usedPct}%`,
     hint:
-      `Pauses at ${quota.thresholdPct}%, resets ${time(quota.resetsAt)}. ` +
+      `Pauses at ${quota.thresholdPct}%` +
+      (quota.compactionPct > 0 ? ` (${quota.compactionPct}% kept for compactions)` : "") +
+      `, resets ${time(quota.resetsAt)}. ` +
       (quota.runsOutAt
         ? `At ${quota.ratePctPerMin}%/min it runs out ${time(quota.runsOutAt)}.`
         : "Not growing."),
   }));
   rows.push({
     label: status.pause ? `Paused until ${time(status.pause.resetsAt)}` : "Not paused",
-    hint: `${status.runningAgents} Claude agents running, ${status.pausedAgents} paused by the guard.`,
+    hint:
+      `${status.runningAgents} Claude agents running, ${status.runningSubagents} subagents, ` +
+      `${status.pausedAgents} agents paused by the guard.`,
   });
   if (!status.connected) rows.push({ label: "Waiting", hint: "The guard starts with the next agent turn." });
   if (status.note) rows.push({ label: "Note", hint: status.note });
