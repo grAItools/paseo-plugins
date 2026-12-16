@@ -6,6 +6,7 @@ import { Connections } from "./server/connections.ts";
 import { type PaseoApi, paseoAgentPort } from "./server/paseo-ports.ts";
 import { resolveRoot } from "./server/root.ts";
 import type { Clock } from "./server/types.ts";
+import { Viewers } from "./server/viewer.ts";
 import { startWatcher } from "./server/watcher.ts";
 import {
   connectRpc,
@@ -15,6 +16,7 @@ import {
   sendNowRpc,
   settingsDefinition,
   statusRpc,
+  viewerRpc,
 } from "./shared/contracts.ts";
 
 const clock: Clock = {
@@ -40,18 +42,21 @@ export default function contribute(server: PluginServerContext) {
     return paseo;
   };
 
+  const lookupBinary = () =>
+    findBinary({
+      settingPath: settings.binaryPath,
+      extensionsJsonPath: defaultExtensionsJsonPath(),
+      envPath: process.env.PATH,
+      platform: process.platform,
+      arch: process.arch,
+      runVersion: runVersionDefault,
+    });
+  const agentPort = paseoAgentPort(getPaseo);
+  const viewers = new Viewers();
   const connections = new Connections({
-    agents: paseoAgentPort(getPaseo),
+    agents: agentPort,
     startWatcher: (root, binaryPath) => startWatcher(root, binaryPath, { log }),
-    findBinary: () =>
-      findBinary({
-        settingPath: settings.binaryPath,
-        extensionsJsonPath: defaultExtensionsJsonPath(),
-        envPath: process.env.PATH,
-        platform: process.platform,
-        arch: process.arch,
-        runVersion: runVersionDefault,
-      }),
+    findBinary: lookupBinary,
     resolveRoot: (cwd) => resolveRoot(cwd),
     settings: () => settings,
     clock,
@@ -81,6 +86,19 @@ export default function contribute(server: PluginServerContext) {
   server.handle(sendNowRpc, async ({ agentId }, context) => {
     await take(context);
     return connections.sendNow(agentId);
+  });
+  server.handle(viewerRpc, async ({ agentId, kind }, context) => {
+    await take(context);
+    try {
+      const agent = await agentPort.refresh(agentId);
+      if (!agent?.cwd) return { ok: false, error: "Agent has no working directory" };
+      const binary = await lookupBinary();
+      if (!binary.ok) return { ok: false, error: binary.error };
+      const root = await resolveRoot(agent.cwd);
+      return { ok: true, url: await viewers.open(root, binary.binary.path, kind) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   });
   server.handle(statusRpc, async ({ agentId }, context) => {
     await take(context);
@@ -127,6 +145,6 @@ export default function contribute(server: PluginServerContext) {
     clearTimeout(start);
     unsubscribe();
     for (const remove of hooks) remove();
-    await connections.stop();
+    await Promise.all([connections.stop(), viewers.stop()]);
   };
 }

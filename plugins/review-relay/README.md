@@ -10,6 +10,9 @@ Review Relay 0.11.0.
 - `/review-relay` in an agent connects it to the review of its working directory (the git top level). One agent is
   connected to a review at a time: connecting another moves the review to it.
 - `/review-relay send` sends every waiting thread now. `/review-relay off` disconnects.
+- `/review-relay view` opens the review's web viewer in a Paseo browser tab of the workspace, showing everything the
+  branch changes, uncommitted work included. `/review-relay view files` shows every file instead. Browser tabs need
+  the desktop app.
 - A pill above the composer shows `Review · N waiting`, `Review · offline`, or `Review · no answer for N min`. Its
   popover shows the root, the binary and its version, the daemon's `TMPDIR`, and has "Send now" and "Disconnect".
 - Short rows in the agent's chat confirm connecting, disconnecting and errors.
@@ -50,7 +53,8 @@ find the same review. The popover shows the daemon's value.
 
 For each connected root it runs `review-relay attach` on the daemon machine and reads the review through it. It stores
 the threads it has already sent in the agent's metadata in Paseo (`reviewRelay`). It writes nothing to the review
-itself and sends nothing elsewhere. Archived agents and workspaces are never written to.
+itself and sends nothing elsewhere. Archived agents and workspaces are never written to. `/review-relay view` starts a
+`review-relay --no-window` viewer per root and view, listening on 127.0.0.1 only; viewers run until the plugin stops.
 
 ## Develop
 

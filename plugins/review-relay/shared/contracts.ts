@@ -54,6 +54,13 @@ export const sendNowRpc = defineRpc({
   output: z.object({ ok: z.boolean(), sent: z.number().int(), error: z.string().optional() }),
 });
 
+/** Starts (or reuses) the review's web viewer and returns its URL, to open in a Paseo browser tab. */
+export const viewerRpc = defineRpc({
+  name: "review.viewer",
+  input: AgentInput.extend({ kind: z.enum(["branch", "files"]) }),
+  output: z.object({ ok: z.boolean(), url: z.string().optional(), error: z.string().optional() }),
+});
+
 export const ReviewStatus = z.object({
   connected: z.boolean(),
   root: z.string().optional(),
