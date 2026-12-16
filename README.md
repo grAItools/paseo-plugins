@@ -5,6 +5,7 @@ Plugins for [Paseo](https://paseo.sh).
 | Plugin | What it does |
 |---|---|
 | [claude-enhancements](plugins/claude-enhancements) | Can label Claude Code sessions as Paseo, and pause Claude agents before the usage limit |
+| [review-relay](plugins/review-relay) | Sends review comments written in VS Code or the Review Relay viewer to a Paseo agent, which answers them in place |
 
 ## Install
 

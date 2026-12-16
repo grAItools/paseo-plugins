@@ -1,29 +1,11 @@
-<!--
-OVERVIEW.md is required to list your plugin in the registry. Keep it beside
-paseo-plugin.json in your repository at the pinned commit and in your npm package.
-Replace this comment with useful facts before publishing.
+Connects a Paseo agent to a Review Relay review, so the comment threads you write in the middle of the code reach the agent, and its answers appear in place. Needs Paseo 0.21.3 or later and Review Relay 0.11.0.
 
-This overview is for people choosing a plugin in Paseo, on the plugin page under
-its install command. README assumes a GitHub audience and includes technical
-details, installation instructions, and badges. Long, AI-generated READMEs leave
-people reading past that material to understand what the plugin does.
+Review Relay keeps one review per workspace root. VS Code (through the Review Relay extension, for example in paseo-vscode), the Review Relay web viewer and the `review-relay` command line all join the same review. Run `/review-relay` in an agent to connect it to the review of its working directory. From then on, when you add or edit comments, the plugin waits for 30 seconds without changes and then queues one message to the agent, listing the threads that wait for an answer. The agent reads the threads with the `review-relay` command, changes the code if asked, and replies in the same threads. Messages are queued, so they never interrupt a running turn.
 
-Write these parts in order, including only what helps someone decide to install:
+A pill above the composer of a connected agent shows how many threads are waiting, whether the review can be reached, and when a thread has had no answer for more than 10 minutes. Its popover has "Send now" and "Disconnect". `/review-relay send` and `/review-relay off` do the same. Short rows in the agent's chat confirm what happened.
 
-1. Describe what your plugin is and does in plain terms first.
-2. Explain how it works only when it is not obvious.
-3. Explain setup when needed: settings, accounts, tokens, providers, tools, or
-   other plugins. Include applicable daemon version and operating system
-   requirements. Setup guidance is allowed; installation instructions are not.
-4. Explain capabilities and settings worth understanding, what each option does,
-   what the plugin reads or sends and where, permissions, and known limits.
+Setup: the plugin uses the `review-relay` binary of the Review Relay VS Code extension installed by paseo-vscode, the `review-relay` on the daemon's PATH, or a path set in the settings. It does not download anything. Agents need permission to run that binary; an agent that has to ask for each run stops at a permission prompt until you answer it.
 
-Length follows complexity; a theme needs one paragraph. Choose headings only
-when they help. Use sentence case and plain factual language, with no em dashes.
-Omit installation commands, badges, changelog, contributing or license sections,
-marketing, and unsupported claims. Avoid implementation filler such as empty
-cleanup functions, theme-token field lists, or lists of absent features.
+Settings: the binary path, automatic or manual sending, the quiet time, and the longest wait before a message is sent.
 
-To translate the overview, add a whole copy beside this file named for the
-language, such as OVERVIEW.zh-CN.md. Readers in that language see it instead.
--->
+The plugin runs `review-relay attach` for each connected root, on the daemon machine, and talks to the review only through it. It reads the review's comments and stores which threads it has already sent on the agent, in Paseo. It sends nothing anywhere else. One agent at a time is connected to a review; connecting another moves it. Archived agents and workspaces are never written to. Diffs, the viewer and the "reviewed" marks stay in Review Relay's own front ends.

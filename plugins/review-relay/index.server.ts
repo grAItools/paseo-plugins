@@ -1,5 +1,132 @@
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import { defaultExtensionsJsonPath, findBinary, runVersionDefault } from "./server/binary.ts";
+import { Connections } from "./server/connections.ts";
+import { type PaseoApi, paseoAgentPort } from "./server/paseo-ports.ts";
+import { resolveRoot } from "./server/root.ts";
+import type { Clock } from "./server/types.ts";
+import { startWatcher } from "./server/watcher.ts";
+import {
+  connectRpc,
+  disconnectRpc,
+  helloRpc,
+  type Settings,
+  sendNowRpc,
+  settingsDefinition,
+  statusRpc,
+} from "./shared/contracts.ts";
+
+const clock: Clock = {
+  now: () => Date.now(),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+};
 
 export default function contribute(server: PluginServerContext) {
-  return () => {};
+  const log = (line: string) => console.log(`${new Date().toISOString()} ${line}`);
+  const settingsStore = server.registerSettings(settingsDefinition);
+  let settings: Settings = settingsDefinition.schema.parse({});
+  let stopped = false;
+
+  // The server context has no Paseo client (plan F7). RPC handlers and hooks receive one; the most
+  // recent is kept and used by timers. Whether it stays usable for the plugin's lifetime on 0.21.3
+  // is open question 1 of the plan.
+  let paseo: PaseoApi | null = null;
+  const getPaseo = (): PaseoApi => {
+    if (!paseo) throw new Error("no Paseo client yet");
+    return paseo;
+  };
+
+  const connections = new Connections({
+    agents: paseoAgentPort(getPaseo),
+    startWatcher: (root, binaryPath) => startWatcher(root, binaryPath, { log }),
+    findBinary: () =>
+      findBinary({
+        settingPath: settings.binaryPath,
+        extensionsJsonPath: defaultExtensionsJsonPath(),
+        envPath: process.env.PATH,
+        platform: process.platform,
+        arch: process.arch,
+        runVersion: runVersionDefault,
+      }),
+    resolveRoot: (cwd) => resolveRoot(cwd),
+    settings: () => settings,
+    clock,
+    newId: () => randomUUID(),
+    log,
+  });
+
+  /** Keeps the newest client and starts the lazy restore (the scan) once one is known. */
+  const take = (context: PluginHandlerContext): Promise<void> => {
+    paseo = context.paseo;
+    if (stopped) return Promise.resolve();
+    return connections.ensureRestored().catch((error) => log(`restore failed: ${String(error)}`));
+  };
+
+  server.handle(helloRpc, async (_input, context) => {
+    await take(context);
+    return { ok: true };
+  });
+  server.handle(connectRpc, async ({ agentId }, context) => {
+    await take(context);
+    return connections.connect(agentId);
+  });
+  server.handle(disconnectRpc, async ({ agentId }, context) => {
+    await take(context);
+    return connections.disconnect(agentId);
+  });
+  server.handle(sendNowRpc, async ({ agentId }, context) => {
+    await take(context);
+    return connections.sendNow(agentId);
+  });
+  server.handle(statusRpc, async ({ agentId }, context) => {
+    await take(context);
+    return { ...(await connections.status(agentId)), tmpdir: tmpdir() };
+  });
+
+  // Every hook is added after a delay: one added while the plugin is still loading can be missed
+  // (plan F7). None of them is agent.open.before, so adding them reopens no agent.
+  const hooks: (() => void)[] = [];
+  const addHooks = () => {
+    hooks.push(
+      server.addHook("agent.turn.before", async (_payload, context) => {
+        void take(context);
+      }),
+      server.addHook("agent.turn.after", async (_payload, context) => {
+        void take(context);
+      }),
+      server.addHook("agent.archive.after", async ({ agent }, context) => {
+        await take(context);
+        await connections.forgetAgent(agent.id);
+      }),
+      server.addHook("workspace.archive.after", async ({ workspace }, context) => {
+        await take(context);
+        await connections.forgetWorkspace(workspace.id);
+      }),
+    );
+  };
+
+  const apply = (state: Awaited<ReturnType<typeof settingsStore.read>>) => {
+    if (stopped) return;
+    if (state.status === "ready") {
+      settings = state.values;
+      connections.settingsChanged();
+    } else log(`settings invalid: ${state.error}`);
+  };
+  const unsubscribe = settingsStore.subscribe(apply);
+  settingsStore.read().then(apply, (error) => log(`settings unreadable: ${String(error)}`));
+  const start = setTimeout(() => {
+    if (!stopped) addHooks();
+  }, 2_000);
+
+  return async () => {
+    stopped = true;
+    clearTimeout(start);
+    unsubscribe();
+    for (const remove of hooks) remove();
+    await connections.stop();
+  };
 }
