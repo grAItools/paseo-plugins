@@ -702,6 +702,21 @@ test("extending the quiet window never exceeds maxWaitSeconds", async (t) => {
   assert.equal(record.sends.length, 2);
 });
 
+test("quietSeconds 0 sends a new comment at once", async (t) => {
+  const h = new Harness();
+  h.settings.quietSeconds = 0;
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  h.setDoc("", [comment("c1")]);
+  h.emit();
+  await h.clock.advance(0);
+  assert.equal(record.sends.length, 2);
+});
+
 test("the retry tick does not run while a quiet timer is armed", async (t) => {
   const h = new Harness();
   h.settings.quietSeconds = 90;

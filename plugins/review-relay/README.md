@@ -43,7 +43,7 @@ find the same review. The popover shows the daemon's value.
 |---|---|---|
 | Binary path | empty | An explicit path to `review-relay` |
 | Mode | auto | `manual`: only "Send now" sends |
-| Quiet seconds | 30 | Time without changes before a message is sent |
+| Quiet seconds | 30 | Time without changes before a message is sent, 0 to 600. 0 sends each change at once |
 | Max wait seconds | 120 | Longest wait from the first change |
 
 ## What it touches

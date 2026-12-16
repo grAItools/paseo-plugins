@@ -13,7 +13,8 @@ export const settingsDefinition = defineSettings({
     /** auto: notify after a quiet period. manual: only "Send now" sends. */
     mode: z.enum(["auto", "manual"]).default("auto"),
     /** Seconds without comment changes before a notification is sent. */
-    quietSeconds: z.number().int().min(5).max(600).default(30),
+    /** 0 sends each change at once; a change while that message is still queued merges into it. */
+    quietSeconds: z.number().int().min(0).max(600).default(30),
     /** Upper bound, from the first change, on how long the quiet timer can wait. */
     maxWaitSeconds: z.number().int().min(10).max(1800).default(120),
   }),

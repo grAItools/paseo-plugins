@@ -202,7 +202,7 @@ On each root's chain:
 
 ### Notifications
 
-A `state` event with a changed comments hash arms a quiet timer: `quietSeconds`, 30 by default, measured from the last changed event, up to `maxWaitSeconds`, 120 by default, after the first one. A reviewer who pauses briefly between comments doesn't start the agent after the first one.
+A `state` event with a changed comments hash arms a quiet timer: `quietSeconds`, 30 by default, measured from the last changed event, up to `maxWaitSeconds`, 120 by default, after the first one. A reviewer who pauses briefly between comments doesn't start the agent after the first one. A `quietSeconds` of 0 sends each change on the next tick; a change while that message is still queued merges into it through `deliver`.
 
 When the timer fires, on the root's chain:
 

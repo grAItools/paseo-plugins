@@ -55,8 +55,8 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
           />
           <NumberField
             label="Quiet seconds"
-            hint="Seconds without comment changes before a notification is sent."
-            min={5}
+            hint="Seconds without comment changes before a notification is sent. 0 sends each change at once."
+            min={0}
             max={600}
             value={values.quietSeconds}
             disabled={settings.saving}
