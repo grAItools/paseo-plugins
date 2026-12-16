@@ -3,10 +3,13 @@ import test from "node:test";
 import { parseStoredState, type PaseoApi, paseoAgentPort } from "./paseo-ports.ts";
 import { METADATA_KEY, type StoredState } from "./types.ts";
 
-// TIMELINE_KIND / TIMELINE_VERSION of shared/contracts.ts, as literals: contracts.ts throws at
-// module load under the SDK (its `review.sendNow` name fails defineRpc's lowercase-only check).
-const TIMELINE_KIND = "review-relay.event";
-const TIMELINE_VERSION = 1;
+import { TIMELINE_KIND, TIMELINE_VERSION } from "../shared/contracts.ts";
+
+test("timeline kind passes the app's renderer-kind check", () => {
+  // Paseo 0.21.5 client: addTimelineRenderer rejects kinds outside this pattern, which makes the
+  // app refuse the whole client entry (no slash command, pill, or settings screen).
+  assert.match(TIMELINE_KIND, /^[a-z][a-z0-9-]*$/);
+});
 
 const validState = {
   connected: true,

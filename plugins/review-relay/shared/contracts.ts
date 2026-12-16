@@ -77,8 +77,11 @@ export const statusRpc = defineRpc({
   output: ReviewStatus,
 });
 
-/** The plugin's chat rows. Drawn by the client's timeline renderer. */
-export const TIMELINE_KIND = "review-relay.event";
+/**
+ * The plugin's chat rows. Drawn by the client's timeline renderer. The app (0.21.5) only accepts
+ * renderer kinds matching /^[a-z][a-z0-9-]*$/ and refuses the whole client entry otherwise.
+ */
+export const TIMELINE_KIND = "review-relay-event";
 export const TIMELINE_VERSION = 1;
 export const TimelineRow = z.object({
   level: z.enum(["info", "error"]),
