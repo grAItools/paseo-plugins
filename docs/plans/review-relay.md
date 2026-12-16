@@ -25,6 +25,7 @@ Each was checked against the sources, or by a test, on 2026-12-16, by the plan's
 - **F1. One review per root.** There is one review server per workspace root, the root being `git rev-parse --show-toplevel` after resolving symlinks. Every front-end joins it, and another takes over when the process running it exits.
   - A linked worktree is its own root. paseo-vscode opens the workspace folder, so both sides resolve to the same review.
   - Source: core `docs/architecture.md`, `internal/workspace/workspace.go`. Tested end to end with VS Code, the viewer and the CLI.
+- **F1b. Where reviews are stored.** Comments and the overall comment persist in `os.UserConfigDir()/review-relay/workspaces/<first 16 hex chars of sha256(root)>/state.json`, that is `$XDG_CONFIG_HOME` or `~/.config` on Linux (core `internal/host/host.go:28-32`). Only the session descriptors live under `$TMPDIR/review-relay/sessions/`. A test that must not touch real reviews sets both `TMPDIR` and `XDG_CONFIG_HOME` to temporary folders, and runs every CLI command with `--workspace` on its own temporary root.
 - **F2. The `attach` protocol.** `review-relay attach [--workspace PATH]` speaks JSON lines.
   - **`attached`:** carries `endpoint`, `root`, `owner` and `session`. After a handover it prints `attached` again, followed by a `state` event.
   - **Events:** `{"type":"event","name":"state","data":{}}` on any change, including reviewed marks and thread moves, not only comments.
@@ -316,7 +317,7 @@ Repo changes:
   - **The binary lookup**, with a temporary `extensions.json` and the `x64`→`amd64` mapping.
   - **The message texts:** quoted paths and zero-based lines.
 - **Integration test**, skipped without a binary.
-  - It uses a temp git repo with `TMPDIR` set to a temp folder, so it doesn't touch real reviews.
+  - It uses a temp git repo with `TMPDIR` and `XDG_CONFIG_HOME` set to temp folders (F1b), so it doesn't touch real reviews.
   - It starts a watcher, posts a `source:"human"` comment over attach, and checks that `decide` reports it.
   - It then stops the watcher and checks that no child process is left.
 - **By hand on this machine:**
