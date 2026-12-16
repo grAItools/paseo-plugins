@@ -1,6 +1,6 @@
 # Plan: the `review-relay` Paseo plugin
 
-Status: revision 3. It follows two adversarial reviews and two advisor passes, whose findings and how each was handled are at the end. Nothing is built or committed.
+Status: revision 3, built as 0.1.0 on branch `review-relay-plugin` and tested live on Paseo 0.21.5 (see "Testing on Paseo 0.21.5"). It follows two adversarial reviews and two advisor passes, whose findings and how each was handled are at the end.
 
 ## Goal
 
@@ -8,7 +8,7 @@ You write review threads in the middle of the code, in VS Code (paseo-vscode) or
 
 ## Not in version 1
 
-- The viewer in a Paseo tab (see F9).
+- The viewer in a Paseo pane of its own (see F9). `/review-relay view` opens it in a Paseo browser tab instead.
 - Agent tools in place of the CLI, for sandboxed agents.
 - Downloading the Review Relay binary. Without one installed, the plugin only reports that it's missing.
 - A system-prompt hook (see the review log, R2).
@@ -331,12 +331,30 @@ Repo changes:
 
 ## Open questions to settle while building
 
-1. **The kept client.** Check on Paseo 0.21.3 that the `paseo` client kept from an RPC or hook still works for timers later on, as claude-enhancements assumes from 0.19.3 (F7). If it doesn't, timers only mark work as due and the next RPC, hook or status poll runs it.
+1. **The kept client.** Settled on 0.21.5: messages sent by the quiet timer, minutes after the last RPC, arrived. Check on Paseo 0.21.3 that the `paseo` client kept from an RPC or hook still works for timers later on, as claude-enhancements assumes from 0.19.3 (F7). If it doesn't, timers only mark work as due and the next RPC, hook or status poll runs it.
 2. **Writing to archived agents.** Does `setMetadata` or `timeline.append` unarchive an agent, as `send` does? Until that's known, archived agents are only forgotten (see Starting up lazily). Also check that `agents.list()` leaves archived agents out by default.
 3. **Merging while the agent waits on a permission prompt.** Queued messages wait while a permission prompt is open (F6), so the merge keeps working. The pill's "no answer" shows the stall.
 4. **`TMPDIR`.** If the daemon's `TMPDIR` differs from code-server's or an agent's shell's, they find different descriptors: two servers, or "no review is running" in the CLI. The plugin shows its `TMPDIR` in the popover. On this machine all of them use `/tmp`; check this by hand.
 5. **Permission prompts.** An agent that isn't allowed to run the binary without asking stops on a permission prompt, and the queued turn waits behind it. The README will suggest an allow rule for the binary. The pill's "no answer for N min" makes a stuck agent visible.
 6. **Two agents in one root.** Only one is connected, by design.
+
+## Testing on Paseo 0.21.5
+
+Installed from the directory, 2026-12-16. Found and fixed:
+- **The app refused the whole client entry** because the timeline renderer kind `review-relay.event` failed the app's `/^[a-z][a-z0-9-]*$/` check, so no slash command, pill or settings screen registered. Now `review-relay-event`, with a test. Client load errors show only in the app log (`~/.config/Paseo/logs/main.log`, `[Plugins] Failed to evaluate`), not in `paseo plugin logs`.
+- **`~/.local/bin/paseo` (the AppImage) does not install plugins:** it treats `plugin install <dir>` as opening the folder as a project and exits 0. The CLI bundled in the running app (`/tmp/.mount_paseo*/resources/bin/paseo`) installs, reloads and shows logs.
+
+Added at the user's request: a `quietSeconds` of 0, and `/review-relay view [files]`. The viewer is its own `review-relay --no-window` process (the review server serves only the API): the server keeps one per root and view until the plugin stops, and a screen hands its URL to `navigation.openBrowser`, which slash commands lack.
+
+Checked live, with this repo's review and the agent that built the plugin:
+- `/review-relay` connects, and the start message lists the threads already waiting.
+- A comment from VS Code arrives as a queued message, and the reply shows in VS Code.
+- Two comments 10 seconds apart produce one message, 30 seconds after the second.
+- A comment while that message is still queued produces one new message with all three threads, and the old one is withdrawn: the queue holds one item throughout.
+- A plugin reload keeps that message and its `pending` record, and sends nothing again.
+- `/review-relay view` opens the viewer in a browser tab of the workspace.
+
+Not yet checked: a closed agent reopened by a message, "Send now" and manual mode in the app, open questions 2 to 5.
 
 ## Known limitations in 0.1.0
 
@@ -348,7 +366,7 @@ From the second review of the connection manager, left for later because each ne
 
 ## Version 2
 
-- The viewer in a Paseo tab, through a panel that calls `navigation.openBrowser`, desktop only.
+- The viewer in a pane of its own in the "+" menu, embedded as paseo-vscode embeds VS Code, and reachable when the app runs on another machine. Review Relay's DevHub front-end (`devhub/` in the core repository) embeds the viewer page and is the model to follow.
 - Agent tools from `defineAgentTool` that go through the watcher, for sandboxed agents.
 - A binary download pinned by a SHA-256 kept in source.
 - The full instructions added to the system prompt, if it turns out to be needed, with the reopen cost (F7) made clear.
