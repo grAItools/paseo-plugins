@@ -48,7 +48,7 @@ export const disconnectRpc = defineRpc({
 });
 
 export const sendNowRpc = defineRpc({
-  name: "review.sendNow",
+  name: "review.send-now",
   input: AgentInput,
   output: z.object({ ok: z.boolean(), sent: z.number().int(), error: z.string().optional() }),
 });

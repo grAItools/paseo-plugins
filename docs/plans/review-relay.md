@@ -254,7 +254,7 @@ It ends with the same command and a one-line reminder of the rules.
 - `review.hello()` starts the restore and returns nothing. The client calls it on load.
 - `review.connect({ agentId })` returns `{ ok, root?, movedFrom?, error? }`.
 - `review.disconnect({ agentId })`
-- `review.sendNow({ agentId })`
+- `review.send-now({ agentId })`
 - `review.status({ agentId })` returns `{ connected, root?, waiting, online, binary?, version?, tmpdir, unansweredMinutes? }`.
 
 ## Files
