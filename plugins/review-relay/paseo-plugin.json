@@ -1,0 +1,9 @@
+{
+  "id": "review-relay",
+  "name": "Review Relay",
+  "description": "Sends review comments written in VS Code or the Review Relay viewer to a Paseo agent, which answers them in place.",
+  "media": [],
+  "requirements": {
+    "paseo": ">=0.21.3"
+  }
+}
