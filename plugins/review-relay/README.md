@@ -1,0 +1,64 @@
+# Review Relay
+
+A [Paseo](https://paseo.sh) plugin that connects an agent to a [Review Relay](https://github.com/statiolake/review-relay)
+review. You write comment threads in the middle of the code, in VS Code or in the Review Relay viewer; the agent is
+told about them, answers in the same threads, and you see the answers in place. Requires Paseo 0.21.3 or later and
+Review Relay 0.11.0.
+
+## Use
+
+- `/review-relay` in an agent connects it to the review of its working directory (the git top level). One agent is
+  connected to a review at a time: connecting another moves the review to it.
+- `/review-relay send` sends every waiting thread now. `/review-relay off` disconnects.
+- A pill above the composer shows `Review · N waiting`, `Review · offline`, or `Review · no answer for N min`. Its
+  popover shows the root, the binary and its version, the daemon's `TMPDIR`, and has "Send now" and "Disconnect".
+- Short rows in the agent's chat confirm connecting, disconnecting and errors.
+
+A thread waits for an answer when it is not resolved and its last comment is from a human. After a change to the
+comments, the plugin waits until there have been none for 30 seconds (at most 2 minutes from the first), then queues
+one message to the agent listing the new waiting threads. Messages are queued, so they never interrupt a running turn;
+a message still in the queue is replaced by one that also lists the newer threads. In manual mode, only "Send now"
+sends.
+
+The agent answers with the `review-relay` command line, whose exact path every message quotes.
+
+## Setup
+
+The plugin looks for the `review-relay` binary in this order:
+
+1. the path in the plugin's settings;
+2. the Review Relay VS Code extension installed by paseo-vscode (`statiolake.vscode-review-relay`), whose binary is
+   under `bin/<os>-<arch>/`;
+3. `review-relay` on the daemon's `PATH`.
+
+It downloads nothing. Agents need permission to run that binary: an agent that asks for each command stops at a
+permission prompt, and the queued message waits behind it. Allow the binary in the agent's permission rules.
+
+The daemon, code-server and the agents must agree on `TMPDIR`, where Review Relay keeps the descriptors that let them
+find the same review. The popover shows the daemon's value.
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| Binary path | empty | An explicit path to `review-relay` |
+| Mode | auto | `manual`: only "Send now" sends |
+| Quiet seconds | 30 | Time without changes before a message is sent |
+| Max wait seconds | 120 | Longest wait from the first change |
+
+## What it touches
+
+For each connected root it runs `review-relay attach` on the daemon machine and reads the review through it. It stores
+the threads it has already sent in the agent's metadata in Paseo (`reviewRelay`). It writes nothing to the review
+itself and sends nothing elsewhere. Archived agents and workspaces are never written to.
+
+## Develop
+
+```bash
+npm run typecheck
+npm test
+```
+
+Tests that start the real binary are skipped when it is missing, and run it with temporary `TMPDIR` and
+`XDG_CONFIG_HOME` so they never touch real reviews. The design and its reviews are in
+[docs/plans/review-relay.md](../../docs/plans/review-relay.md).
