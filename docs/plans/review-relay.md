@@ -338,6 +338,14 @@ Repo changes:
 5. **Permission prompts.** An agent that isn't allowed to run the binary without asking stops on a permission prompt, and the queued turn waits behind it. The README will suggest an allow rule for the binary. The pill's "no answer for N min" makes a stuck agent visible.
 6. **Two agents in one root.** Only one is connected, by design.
 
+## Known limitations in 0.1.0
+
+From the second review of the connection manager, left for later because each needs a failed write or a shutdown at an exact moment:
+- A connect that moves an agent to a different root first disconnects it from the old one, so if the new connect fails, the agent is connected nowhere.
+- If clearing the previous agent's state fails during a takeover, the new agent's start message stays queued without being tracked.
+- `stop()` does not cancel a `ready()` wait in progress, so a connect running during plugin shutdown can wait up to 30 seconds.
+- "Send now" reports `sent: 0` for a message that only says the overall comment changed.
+
 ## Version 2
 
 - The viewer in a Paseo tab, through a panel that calls `navigation.openBrowser`, desktop only.
