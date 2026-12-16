@@ -1,0 +1,1060 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Connections } from "./connections.ts";
+import { hashText } from "./decide.ts";
+import type {
+  AgentSnapshot,
+  BinaryLookup,
+  Clock,
+  CommentsDoc,
+  ConnectionsDeps,
+  QueueItemInfo,
+  ReviewComment,
+  StoredState,
+  WatcherPort,
+  WithdrawResult,
+} from "./types.ts";
+
+const ROOT = "/repo";
+const START = 1_000_000;
+
+async function flush(): Promise<void> {
+  for (let i = 0; i < 30; i += 1) await Promise.resolve();
+}
+
+interface Timer {
+  at: number;
+  fn: () => void;
+  interval?: number;
+}
+
+class FakeClock implements Clock {
+  time = START;
+  private sequence = 0;
+  private readonly timers = new Map<number, Timer>();
+
+  now(): number {
+    return this.time;
+  }
+
+  setTimeout(fn: () => void, ms: number): unknown {
+    const id = ++this.sequence;
+    this.timers.set(id, { at: this.time + ms, fn });
+    return id;
+  }
+
+  clearTimeout(handle: unknown): void {
+    this.timers.delete(handle as number);
+  }
+
+  setInterval(fn: () => void, ms: number): unknown {
+    const id = ++this.sequence;
+    this.timers.set(id, { at: this.time + ms, fn, interval: ms });
+    return id;
+  }
+
+  clearInterval(handle: unknown): void {
+    this.timers.delete(handle as number);
+  }
+
+  get timeoutCount(): number {
+    return [...this.timers.values()].filter((timer) => timer.interval === undefined).length;
+  }
+
+  get intervalCount(): number {
+    return [...this.timers.values()].filter((timer) => timer.interval !== undefined).length;
+  }
+
+  get timerCount(): number {
+    return this.timers.size;
+  }
+
+  async advance(ms: number): Promise<void> {
+    await flush();
+    const target = this.time + ms;
+    for (;;) {
+      const due = [...this.timers.entries()]
+        .filter(([, timer]) => timer.at <= target)
+        .sort((a, b) => a[1].at - b[1].at || a[0] - b[0])[0];
+      if (!due) break;
+      const [id, timer] = due;
+      this.time = timer.at;
+      if (timer.interval === undefined) this.timers.delete(id);
+      else timer.at += timer.interval;
+      timer.fn();
+      await flush();
+    }
+    this.time = target;
+    await flush();
+  }
+}
+
+interface AgentRecord {
+  snapshot: AgentSnapshot;
+  queue: QueueItemInfo[];
+  sends: { text: string; messageId: string }[];
+  rows: { level: "info" | "error"; text: string }[];
+  stateWrites: number;
+  archivedWrites: number;
+  failSends: number;
+  stateAttempts: number;
+  failStateAttempts: Set<number>;
+}
+
+class FakeAgents {
+  readonly records = new Map<string, AgentRecord>();
+  readonly operations: string[] = [];
+  listCalls = 0;
+  refreshCalls = 0;
+  refreshGate: Promise<void> | null = null;
+  onRefresh: ((id: string, call: number) => void) | null = null;
+  afterRefresh: ((id: string, call: number) => void) | null = null;
+  failList = 0;
+  listGate: Promise<void> | null = null;
+  readonly withdrawFailures = new Set<string>();
+  readonly withdrawAnswers = new Map<string, WithdrawResult>();
+
+  add(id: string, options: { title?: string; cwd?: string; state?: StoredState; archived?: boolean } = {}): AgentRecord {
+    const record: AgentRecord = {
+      snapshot: {
+        id,
+        title: options.title ?? id,
+        cwd: options.cwd === undefined ? "/work" : options.cwd,
+        workspaceId: "workspace-1",
+        status: "idle",
+        archived: options.archived ?? false,
+        state: options.state ?? null,
+      },
+      queue: [],
+      sends: [],
+      rows: [],
+      stateWrites: 0,
+      archivedWrites: 0,
+      failSends: 0,
+      stateAttempts: 0,
+      failStateAttempts: new Set<number>(),
+    };
+    this.records.set(id, record);
+    return record;
+  }
+
+  port(): ConnectionsDeps["agents"] {
+    return {
+      refresh: async (id) => {
+        const record = this.records.get(id);
+        if (!record) return null;
+        this.refreshCalls += 1;
+        this.onRefresh?.(id, this.refreshCalls);
+        if (this.refreshGate) await this.refreshGate;
+        const snapshot = cloneSnapshot(record.snapshot);
+        this.afterRefresh?.(id, this.refreshCalls);
+        return snapshot;
+      },
+      listAgents: async () => {
+        this.listCalls += 1;
+        if (this.failList > 0) {
+          this.failList -= 1;
+          throw new Error("list failed");
+        }
+        if (this.listGate) await this.listGate;
+        return [...this.records.values()].filter((record) => !record.snapshot.archived).map((record) => cloneSnapshot(record.snapshot));
+      },
+      setState: async (id, state) => {
+        const record = this.records.get(id)!;
+        record.stateAttempts += 1;
+        if (record.failStateAttempts.delete(record.stateAttempts)) throw new Error("state write failed");
+        record.stateWrites += 1;
+        if (record.snapshot.archived) record.archivedWrites += 1;
+        record.snapshot.state = state ? cloneStored(state) : null;
+        this.operations.push(`state:${id}:${state ? "set" : "clear"}`);
+      },
+      send: async (id, text, messageId) => {
+        const record = this.records.get(id)!;
+        this.operations.push(`send:${id}:${messageId}`);
+        if (record.failSends > 0) {
+          record.failSends -= 1;
+          throw new Error("send failed");
+        }
+        record.sends.push({ text, messageId });
+        if (!record.queue.some((item) => item.id === messageId)) record.queue.push({ id: messageId, state: "queued" });
+      },
+      queueList: async (id) => [...(this.records.get(id)?.queue ?? [])],
+      withdraw: async (id, messageId): Promise<WithdrawResult> => {
+        this.operations.push(`withdraw:${id}:${messageId}`);
+        if (this.withdrawFailures.has(messageId)) {
+          this.withdrawFailures.delete(messageId);
+          throw new Error("withdraw crashed");
+        }
+        const answer = this.withdrawAnswers.get(messageId);
+        if (answer) return answer;
+        const record = this.records.get(id)!;
+        const index = record.queue.findIndex((item) => item.id === messageId);
+        if (index < 0) return { withdrawn: false, reason: "not_found" };
+        record.queue.splice(index, 1);
+        return { withdrawn: true };
+      },
+      appendRow: async (id, level, text) => {
+        const record = this.records.get(id)!;
+        if (record.snapshot.archived) record.archivedWrites += 1;
+        record.rows.push({ level, text });
+      },
+    };
+  }
+
+  dispatch(id: string): void {
+    const record = this.records.get(id)!;
+    record.queue = [];
+  }
+}
+
+class FakeWatcher implements WatcherPort {
+  status: WatcherPort["status"] = "online";
+  lastError: string | null = null;
+  stopped = false;
+  failFetches = 0;
+  fetchCalls = 0;
+  readyFailures = 0;
+  hangReady = false;
+  fetchGate: Promise<void> | null = null;
+  readonly root: string;
+  private readonly docs: Map<string, CommentsDoc>;
+  private readonly listeners = new Set<() => void>();
+
+  constructor(root: string, docs: Map<string, CommentsDoc>) {
+    this.root = root;
+    this.docs = docs;
+  }
+
+  async ready(): Promise<void> {
+    if (this.readyFailures > 0) {
+      this.readyFailures -= 1;
+      throw new Error("watcher ready failed");
+    }
+    if (this.hangReady) await new Promise<void>(() => undefined);
+  }
+
+  async fetchComments(): Promise<CommentsDoc> {
+    this.fetchCalls += 1;
+    if (this.fetchGate) await this.fetchGate;
+    if (this.failFetches > 0) {
+      this.failFetches -= 1;
+      throw new Error("fetch failed");
+    }
+    return this.docs.get(this.root)!;
+  }
+
+  onState(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  onStatus(_listener: (status: WatcherPort["status"]) => void): () => void {
+    return () => undefined;
+  }
+
+  emit(): void {
+    for (const listener of this.listeners) listener();
+  }
+
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.status = "offline";
+    this.listeners.clear();
+  }
+}
+
+interface Settings {
+  mode: "auto" | "manual";
+  quietSeconds: number;
+  maxWaitSeconds: number;
+}
+
+class Harness {
+  readonly agents = new FakeAgents();
+  readonly clock = new FakeClock();
+  readonly docs = new Map<string, CommentsDoc>([[ROOT, { overall: "", comments: [] }]]);
+  readonly settings: Settings = { mode: "auto", quietSeconds: 30, maxWaitSeconds: 120 };
+  readonly watchers: FakeWatcher[] = [];
+  readonly logs: string[] = [];
+  binary: BinaryLookup = { ok: true, binary: { path: "/bin/review-relay", version: "v0.11.0" } };
+  readyFailures = 0;
+  fetchFailures = 0;
+  hangReady = false;
+  private messageSequence = 0;
+  connections: Connections | null = null;
+
+  constructor() {
+    this.agents.add("a");
+  }
+
+  make(): Connections {
+    const deps: ConnectionsDeps = {
+      agents: this.agents.port(),
+      startWatcher: (root) => {
+        const watcher = new FakeWatcher(root, this.docs);
+        watcher.readyFailures = this.readyFailures;
+        watcher.failFetches = this.fetchFailures;
+        watcher.hangReady = this.hangReady;
+        this.readyFailures = 0;
+        this.fetchFailures = 0;
+        this.hangReady = false;
+        this.watchers.push(watcher);
+        return watcher;
+      },
+      findBinary: async () => this.binary,
+      resolveRoot: async (cwd) => (cwd === "/other" ? "/other-repo" : ROOT),
+      settings: () => this.settings,
+      clock: this.clock,
+      newId: () => `m${++this.messageSequence}`,
+      log: (line) => this.logs.push(line),
+    };
+    this.connections = new Connections(deps);
+    return this.connections;
+  }
+
+  setDoc(overall: string, comments: ReviewComment[]): void {
+    this.docs.set(ROOT, { overall, comments });
+  }
+
+  emit(): void {
+    this.watchers.at(-1)?.emit();
+  }
+
+  async settle(): Promise<void> {
+    await flush();
+  }
+}
+
+function cloneStored(state: StoredState): StoredState {
+  return {
+    ...state,
+    notified: { ...state.notified },
+    pending: state.pending ? { ...state.pending, keys: [...state.pending.keys] } : undefined,
+  };
+}
+
+function cloneSnapshot(snapshot: AgentSnapshot): AgentSnapshot {
+  return { ...snapshot, state: snapshot.state ? cloneStored(snapshot.state) : null };
+}
+
+function comment(id: string, options: Partial<ReviewComment> = {}): ReviewComment {
+  return {
+    id,
+    path: "src/a.ts",
+    line: 2,
+    endLine: 2,
+    body: `body ${id}`,
+    author: "reviewer",
+    source: "human",
+    createdAt: new Date(0).toISOString(),
+    ...options,
+  };
+}
+
+function key(id: string, body = `body ${id}`): string {
+  return `${id}:${hashText(body)}`;
+}
+
+function storedState(overrides: Partial<StoredState> = {}): StoredState {
+  return {
+    connected: true,
+    root: ROOT,
+    workspaceId: "workspace-1",
+    connectedAt: START,
+    notified: {},
+    overallHash: hashText(""),
+    ...overrides,
+  };
+}
+
+async function connectedHarness(doc?: CommentsDoc): Promise<{ h: Harness; c: Connections }> {
+  const h = new Harness();
+  if (doc) h.docs.set(ROOT, doc);
+  const c = h.make();
+  assert.equal((await c.connect("a")).ok, true);
+  return { h, c };
+}
+
+async function cleanup(h: Harness): Promise<void> {
+  await h.connections?.stop();
+}
+
+test("merge sends first, carries old keys and overall, then withdraws", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "old overall", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  await h.clock.advance(1000);
+  h.setDoc("old overall", [comment("c1"), comment("c2")]);
+  h.emit();
+  await h.clock.advance(30_000);
+  const record = h.agents.records.get("a")!;
+  const state = record.snapshot.state!;
+  assert.deepEqual(record.queue.map((item) => item.id), ["m2"]);
+  assert.deepEqual(state.pending, {
+    messageId: "m2",
+    keys: [key("c2"), key("c1")],
+    overall: true,
+    sentAt: START + 31_000,
+  });
+  assert.equal(state.notified[key("c1")], START);
+  assert.equal(state.notified[key("c2")], START + 31_000);
+  assert.ok(h.agents.operations.indexOf("send:a:m2") < h.agents.operations.indexOf("withdraw:a:m1"));
+  assert.match(record.sends.at(-1)!.text, /The overall comment changed/);
+});
+
+test("not_found ends a superseded withdrawal", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1"]);
+  h.agents.withdrawAnswers.set("m1", { withdrawn: false, reason: "not_found" });
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  assert.equal((await c.sendNow("a")).ok, true);
+  assert.equal(record.snapshot.state!.pending!.supersedes, undefined);
+  assert.ok(h.agents.operations.includes("withdraw:a:m1"));
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1", "m2"]);
+});
+
+test("already_dispatching ends a superseded withdrawal", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  h.agents.records.get("a")!.queue[0]!.state = "dispatching";
+  h.agents.withdrawAnswers.set("m1", { withdrawn: false, reason: "already_dispatching" });
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  assert.equal((await c.sendNow("a")).ok, true);
+  assert.equal(h.agents.records.get("a")!.snapshot.state!.pending!.supersedes, undefined);
+});
+
+test("two failed sends roll back state and a retry tick replaces the old message", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  const before = cloneStored(record.snapshot.state!);
+  record.failSends = 2;
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  const failed = await c.sendNow("a");
+  assert.equal(failed.ok, false);
+  assert.deepEqual(record.snapshot.state, before);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1"]);
+  assert.equal(record.rows.filter((row) => row.level === "error").length, 1);
+  await h.clock.advance(60_000);
+  assert.equal(record.snapshot.state!.pending!.messageId, "m3");
+  assert.deepEqual(record.queue.map((item) => item.id), ["m3"]);
+  assert.equal(record.snapshot.state!.notified[key("c2")], START + 60_000);
+  assert.equal(record.rows.filter((row) => row.level === "error").length, 1);
+});
+
+test("restore finishes a withdrawal interrupted after send", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  h.agents.withdrawFailures.add("m1");
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  assert.equal((await c.sendNow("a")).ok, true);
+  assert.equal(h.agents.records.get("a")!.snapshot.state!.pending!.supersedes, "m1");
+  await c.stop();
+  const restored = h.make();
+  await restored.ensureRestored();
+  await h.settle();
+  assert.deepEqual(h.agents.records.get("a")!.queue.map((item) => item.id), ["m2"]);
+  assert.equal(h.agents.records.get("a")!.snapshot.state!.pending!.supersedes, undefined);
+});
+
+test("an archived agent is forgotten without sends or archived writes", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  record.snapshot.archived = true;
+  record.failSends = 0;
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  const result = await c.sendNow("a");
+  assert.equal(result.ok, false);
+  assert.equal(record.sends.length, 1);
+  assert.equal(record.archivedWrites, 0);
+  assert.deepEqual(record.queue, []);
+  assert.equal((await c.status("a")).connected, false);
+});
+
+test("a failed start for a new agent restores absence of state", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  h.agents.records.get("a")!.failSends = 2;
+  h.setDoc("", [comment("c1")]);
+  const result = await c.connect("a");
+  assert.equal(result.ok, false);
+  assert.equal(h.agents.records.get("a")!.snapshot.state, null);
+  assert.equal(h.watchers[0].stopped, true);
+  assert.equal(h.agents.records.get("a")!.rows.filter((row) => row.level === "error").length, 1);
+});
+
+test("a failed start on takeover leaves the root's other agent untouched", async (t) => {
+  const h = new Harness();
+  h.agents.add("b", { title: "Other" });
+  const c = h.make();
+  t.after(() => cleanup(h));
+  h.setDoc("", [comment("c1")]);
+  assert.equal((await c.connect("a")).ok, true);
+  const a = h.agents.records.get("a")!;
+  const before = cloneStored(a.snapshot.state!);
+  const queueBefore = [...a.queue];
+  h.agents.records.get("b")!.failSends = 2;
+  assert.equal((await c.connect("b")).ok, false);
+  assert.deepEqual(a.snapshot.state, before);
+  assert.deepEqual(a.queue, queueBefore);
+  assert.equal(h.agents.records.get("b")!.snapshot.state, null);
+  assert.equal(h.watchers[0].stopped, false);
+});
+
+test("connecting the same agent twice replaces its earlier queued start", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  h.setDoc("", [comment("c1")]);
+  assert.equal((await c.connect("a")).ok, true);
+  await h.clock.advance(1000);
+  assert.equal((await c.connect("a")).ok, true);
+  const record = h.agents.records.get("a")!;
+  assert.deepEqual(record.queue.map((item) => item.id), ["m2"]);
+  assert.equal(record.snapshot.state!.pending!.messageId, "m2");
+  assert.equal(record.snapshot.state!.pending!.supersedes, undefined);
+});
+
+test("a failed reconnect restores the previous state and leaves its earlier message queued", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  const before = cloneStored(record.snapshot.state!);
+  record.failSends = 2;
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  assert.equal((await c.connect("a")).ok, false);
+  assert.deepEqual(record.snapshot.state, before);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1"]);
+});
+
+test("simultaneous reconnects of one agent still leave only its newest message queued", async (t) => {
+  const h = new Harness();
+  t.after(() => cleanup(h));
+  const c = h.make();
+  const results = await Promise.all([c.connect("a"), c.connect("a")]);
+  assert.deepEqual(results.map((result) => result.ok), [true, true]);
+  const record = h.agents.records.get("a")!;
+  assert.deepEqual(record.queue.map((item) => item.id), ["m2"]);
+  assert.equal(record.snapshot.state!.pending!.messageId, "m2");
+});
+
+test("a quiet timer task queued behind a disconnect cannot send", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.setDoc("", [comment("c1")]);
+  h.emit();
+  await h.settle();
+  assert.equal(h.clock.timeoutCount, 1);
+  let release!: () => void;
+  h.agents.refreshGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const disconnecting = c.disconnect("a");
+  await h.settle();
+  await h.clock.advance(30_000); // The callback queues its decision behind the blocked disconnect.
+  release();
+  h.agents.refreshGate = null;
+  assert.deepEqual(await disconnecting, { ok: true });
+  await h.settle();
+  assert.equal(record.sends.length, 1);
+  assert.equal(record.snapshot.state, null);
+});
+
+test("two concurrent connects on one root leave exactly one connected", async (t) => {
+  const h = new Harness();
+  h.agents.add("b", { title: "Bee" });
+  const c = h.make();
+  t.after(() => cleanup(h));
+  h.setDoc("", [comment("c1")]);
+  const results = await Promise.all([c.connect("a"), c.connect("b")]);
+  assert.equal(results.every((result) => result.ok), true);
+  const a = h.agents.records.get("a")!;
+  const b = h.agents.records.get("b")!;
+  assert.equal(Number(Boolean(a.snapshot.state)) + Number(Boolean(b.snapshot.state)), 1);
+  assert.equal(b.snapshot.state?.root, ROOT);
+  assert.equal(a.snapshot.state, null);
+  assert.equal(results[1].movedFrom, "a");
+  assert.deepEqual(b.queue.map((item) => item.id), ["m2"]);
+  assert.deepEqual(a.queue, []);
+});
+
+test("a connect initiated before the scan finishes still serializes after restore", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.state = storedState({ connectedAt: START + 2 });
+  h.agents.add("b", { state: storedState({ connectedAt: START + 1 }) });
+  let release!: () => void;
+  h.agents.listGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const c = h.make();
+  t.after(() => cleanup(h));
+  const connecting = c.connect("b");
+  let finished = false;
+  void connecting.then(() => {
+    finished = true;
+  });
+  await h.settle();
+  assert.equal(finished, false);
+  release();
+  const result = await connecting;
+  await h.settle();
+  assert.equal(result.ok, true);
+  assert.equal(result.movedFrom, "a");
+  assert.equal(h.agents.records.get("a")!.snapshot.state, null);
+  assert.equal(h.agents.records.get("b")!.snapshot.state!.root, ROOT);
+});
+
+test("a failed scan clears its shared promise and succeeds on the next call", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.state = storedState();
+  h.agents.failList = 1;
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await assert.rejects(c.ensureRestored(), /list failed/);
+  await c.ensureRestored();
+  await h.settle();
+  assert.equal(h.watchers.length, 1);
+  assert.equal((await c.status("a")).connected, true);
+});
+
+test("restore keeps only the latest agent claiming a root", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.state = storedState({ connectedAt: START + 1 });
+  h.agents.add("b", { title: "Newer", state: storedState({ connectedAt: START + 2 }) });
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.ensureRestored();
+  await h.settle();
+  assert.equal(h.agents.records.get("a")!.snapshot.state, null);
+  assert.equal(h.agents.records.get("b")!.snapshot.state!.root, ROOT);
+  assert.ok(h.agents.records.get("a")!.rows.some((row) => row.text === "Moved to another agent"));
+  assert.equal(resultsCountConnected(h), 1);
+});
+
+function resultsCountConnected(h: Harness): number {
+  return [...h.agents.records.values()].filter((record) => record.snapshot.state?.connected).length;
+}
+
+test("manual mode touches no notifications and switching to auto retries new work", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  assert.equal(record.snapshot.state!.pending, undefined);
+  h.settings.mode = "manual";
+  c.settingsChanged();
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  h.emit();
+  await h.settle();
+  assert.equal(h.clock.timeoutCount, 0);
+  await h.clock.advance(60_000);
+  assert.equal(record.sends.length, 1);
+  assert.deepEqual(Object.keys(record.snapshot.state!.notified), [key("c1")]);
+  h.settings.mode = "auto";
+  c.settingsChanged();
+  await h.settle();
+  await h.clock.advance(60_000);
+  assert.equal(record.sends.length, 2);
+  assert.deepEqual(record.snapshot.state!.pending!.keys, [key("c2")]);
+});
+
+test("two comments ten seconds apart coalesce into one notification", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  h.setDoc("", [comment("c1")]);
+  h.emit();
+  await h.clock.advance(10_000);
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  h.emit();
+  await h.clock.advance(29_000);
+  assert.equal(record.sends.length, 1);
+  await h.clock.advance(1000);
+  assert.equal(record.sends.length, 2);
+  assert.match(record.sends[1].text, /body c1/);
+  assert.match(record.sends[1].text, /body c2/);
+});
+
+test("extending the quiet window never exceeds maxWaitSeconds", async (t) => {
+  const h = new Harness();
+  h.settings.maxWaitSeconds = 40;
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  h.setDoc("", [comment("c1")]);
+  h.emit();
+  await h.clock.advance(20_000);
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  h.emit();
+  await h.clock.advance(19_000);
+  assert.equal(record.sends.length, 1);
+  await h.clock.advance(1000);
+  assert.equal(record.sends.length, 2);
+});
+
+test("the retry tick does not run while a quiet timer is armed", async (t) => {
+  const h = new Harness();
+  h.settings.quietSeconds = 90;
+  const c = h.make();
+  t.after(() => cleanup(h));
+  h.setDoc("", [comment("c1")]);
+  assert.equal((await c.connect("a")).ok, true);
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  record.failSends = 2;
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  assert.equal((await c.sendNow("a")).ok, false);
+  h.setDoc("", [comment("c1"), comment("c2"), comment("c3")]);
+  h.emit();
+  await h.settle();
+  assert.equal(h.clock.timeoutCount, 1);
+  const attempts = h.agents.operations.filter((operation) => operation.startsWith("send:a:")).length;
+  await h.clock.advance(60_000);
+  assert.equal(h.agents.operations.filter((operation) => operation.startsWith("send:a:")).length, attempts);
+  await h.clock.advance(30_000);
+  assert.equal(record.snapshot.state!.pending!.messageId, "m3");
+});
+
+test("an old thread carried by a start message gets no immediate no-answer age", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  assert.equal((await c.status("a")).unansweredMinutes, undefined);
+  await h.clock.advance(601_000);
+  assert.equal((await c.status("a")).unansweredMinutes, 10);
+});
+
+test("sendNow sends an overall-only change even when no thread waits", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  h.setDoc("new overall", [comment("c1"), comment("r1", { parentId: "c1", source: "agent" })]);
+  assert.deepEqual(await c.sendNow("a"), { ok: true, sent: 0 });
+  assert.equal(record.sends.length, 2);
+  assert.match(record.sends[1].text, /The overall comment changed/);
+  assert.deepEqual(record.snapshot.state!.pending!.keys, []);
+  assert.equal(record.snapshot.state!.pending!.overall, true);
+  assert.deepEqual(record.snapshot.state!.notified, {});
+  assert.equal(record.snapshot.state!.overallHash, hashText("new overall"));
+});
+
+test("a status poll clears pending after its queued message has dispatched", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  h.agents.dispatch("a");
+  const status = await c.status("a");
+  assert.equal(status.connected, true);
+  assert.equal(status.waiting, 1);
+  assert.equal(status.online, true);
+  assert.equal(status.binary, "/bin/review-relay");
+  assert.equal(h.agents.records.get("a")!.snapshot.state!.pending, undefined);
+});
+
+test("forgetWorkspace refreshes in the chain and withdraws without archived writes", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  record.snapshot.archived = true;
+  let changed = false;
+  h.agents.afterRefresh = () => {
+    if (changed) return;
+    changed = true;
+    record.snapshot.state = {
+      ...record.snapshot.state!,
+      pending: { messageId: "workspace-late", keys: [key("c1")], overall: false, sentAt: START },
+    };
+    record.queue.push({ id: "workspace-late", state: "queued" });
+  };
+  await c.forgetWorkspace("workspace-1");
+  assert.equal(record.archivedWrites, 0);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1"]); // workspace-late was withdrawn, not the stale M1.
+  assert.equal((await c.status("a")).connected, false);
+});
+
+test("restore does not withdraw the old message when its replacement never queued", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  record.failSends = 2;
+  record.failStateAttempts.add(record.stateAttempts + 2); // Store M2, then crash on its rollback.
+  assert.equal((await c.sendNow("a")).ok, false);
+  assert.equal(record.snapshot.state!.pending!.messageId, "m2");
+  assert.equal(record.snapshot.state!.pending!.supersedes, "m1");
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1"]);
+  await c.stop();
+  const restored = h.make();
+  await restored.ensureRestored();
+  await h.settle();
+  assert.equal(record.snapshot.state!.pending!.messageId, "m3");
+  assert.deepEqual(record.snapshot.state!.pending!.keys.sort(), [key("c1"), key("c2")].sort());
+  // M1 was not withdrawn while M2 was unconfirmed. It stayed tracked as pending, so the re-send
+  // merged with it and then withdrew it: one message carries every thread.
+  assert.equal(record.snapshot.state!.pending!.supersedes, undefined);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m3"]);
+});
+
+test("status caching does not consume a comments change before its state event", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  await h.clock.advance(5000);
+  h.setDoc("", [comment("c1")]);
+  await c.status("a");
+  h.emit();
+  await h.settle();
+  assert.equal(h.clock.timeoutCount, 1);
+  await h.clock.advance(30_000);
+  assert.equal(record.sends.length, 2);
+});
+
+test("a failed quiet decision is retried by the next retry tick", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  h.setDoc("", [comment("c1")]);
+  h.emit();
+  await h.settle();
+  h.watchers[0].failFetches = 1;
+  await h.clock.advance(30_000);
+  assert.equal(record.sends.length, 1);
+  await h.clock.advance(30_000);
+  assert.equal(record.sends.length, 2);
+});
+
+test("a missing restore binary is recovered by root work on the retry tick", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.state = storedState();
+  h.binary = { ok: false, error: "binary missing" };
+  const c = h.make();
+  t.after(() => cleanup(h));
+  h.setDoc("", [comment("c1")]);
+  await c.ensureRestored();
+  await h.settle();
+  assert.equal(h.watchers.length, 0);
+  h.binary = { ok: true, binary: { path: "/bin/review-relay", version: "v0.11.0" } };
+  await h.clock.advance(60_000);
+  assert.equal(h.watchers.length, 1);
+  assert.equal(h.agents.records.get("a")!.sends.length, 1);
+});
+
+test("a rejected ready stops and discards the watcher so connect creates another", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.state = storedState();
+  h.readyFailures = 1;
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.ensureRestored();
+  await h.settle();
+  assert.equal(h.watchers.length, 1);
+  assert.equal(h.watchers[0].stopped, true);
+  assert.equal((await c.connect("a")).ok, true);
+  assert.equal(h.watchers.length, 2);
+  assert.equal(h.watchers[1].stopped, false);
+});
+
+test("a watcher whose ready hangs is stopped after thirty seconds", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.state = storedState();
+  h.hangReady = true;
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.ensureRestored();
+  await h.settle();
+  assert.equal(h.watchers.length, 1);
+  await h.clock.advance(30_000);
+  assert.equal(h.watchers[0].stopped, true);
+});
+
+test("a failed takeover leaves the incumbent due after cancelling its quiet timer", async (t) => {
+  const h = new Harness();
+  h.agents.add("b");
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  const incumbent = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  h.setDoc("", [comment("c1")]);
+  h.emit();
+  await h.settle();
+  assert.equal(h.clock.timeoutCount, 1);
+  h.agents.records.get("b")!.failSends = 2;
+  assert.equal((await c.connect("b")).ok, false);
+  assert.equal(h.clock.timeoutCount, 0);
+  await h.clock.advance(60_000);
+  assert.equal(incumbent.sends.length, 2);
+});
+
+test("a failed reconnect leaves the same incumbent due after cancelling its quiet timer", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  h.setDoc("", [comment("c1")]);
+  h.emit();
+  await h.settle();
+  assert.equal(h.clock.timeoutCount, 1);
+  record.failSends = 2;
+  assert.equal((await c.connect("a")).ok, false);
+  await h.clock.advance(60_000);
+  assert.equal(record.sends.length, 2);
+});
+
+test("one loser's failed state write does not abort winner restoration", async (t) => {
+  const h = new Harness();
+  const loser = h.agents.records.get("a")!;
+  loser.snapshot.state = storedState({ connectedAt: START + 1 });
+  loser.failStateAttempts.add(1);
+  h.agents.add("b", { state: storedState({ connectedAt: START + 2 }) });
+  h.setDoc("", [comment("c1")]);
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.ensureRestored();
+  await h.settle();
+  assert.equal(h.watchers.length, 1);
+  assert.equal(h.agents.records.get("b")!.sends.length, 1);
+  assert.equal(h.agents.records.get("b")!.snapshot.state!.root, ROOT);
+});
+
+test("disconnect clears state before withdrawing so a failed write loses no message", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  record.failStateAttempts.add(record.stateAttempts + 1);
+  assert.equal((await c.disconnect("a")).ok, false);
+  assert.equal(record.snapshot.state!.root, ROOT);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1"]);
+  assert.equal(h.agents.operations.includes("withdraw:a:m1"), false);
+});
+
+test("takeover also clears the old state before withdrawing its message", async (t) => {
+  const h = new Harness();
+  h.agents.add("b");
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  const incumbent = h.agents.records.get("a")!;
+  incumbent.failStateAttempts.add(incumbent.stateAttempts + 1);
+  assert.equal((await c.connect("b")).ok, false);
+  assert.deepEqual(incumbent.queue.map((item) => item.id), ["m1"]);
+});
+
+test("a successful no-op decision clears the agent's previous error", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.state = storedState({ notified: { [key("c1")]: START } });
+  h.setDoc("", [comment("c1")]);
+  h.fetchFailures = 1;
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.ensureRestored();
+  await h.settle();
+  assert.equal((await c.status("a")).error, "fetch failed");
+  await h.clock.advance(60_000);
+  assert.equal((await c.status("a")).error, undefined);
+});
+
+test("the retry interval runs only while an agent is connected", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal(h.clock.intervalCount, 0);
+  assert.equal((await c.connect("a")).ok, true);
+  assert.equal(h.clock.intervalCount, 1);
+  assert.equal((await c.disconnect("a")).ok, true);
+  assert.equal(h.clock.intervalCount, 0);
+});
+
+test("stop during a watcher event fetch leaves no timers behind", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  let release!: () => void;
+  h.watchers[0].fetchGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  h.setDoc("", [comment("c1")]);
+  h.emit();
+  await h.settle();
+  await c.stop();
+  release();
+  await h.settle();
+  assert.equal(h.clock.timerCount, 0);
+});
+
+test("forgetAgent refreshes inside the chain and withdraws the latest pending state", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  record.snapshot.archived = true;
+  let changed = false;
+  h.agents.afterRefresh = () => {
+    if (changed) return;
+    changed = true;
+    record.snapshot.state = {
+      ...record.snapshot.state!,
+      pending: { messageId: "late", keys: [key("c1")], overall: false, sentAt: START },
+    };
+    record.queue.push({ id: "late", state: "queued" });
+  };
+  await c.forgetAgent("a");
+  assert.equal(changed, true);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1"]); // The fresh "late" message is gone.
+  assert.equal(record.archivedWrites, 0);
+});
+
+test("reconnecting to a different root fully disconnects the old root", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.docs.set("/other-repo", { overall: "", comments: [comment("other", { path: "src/b.ts" })] });
+  record.snapshot.cwd = "/other";
+  assert.equal((await c.connect("a")).ok, true);
+  assert.equal(h.watchers[0].stopped, true);
+  assert.equal(record.snapshot.state!.root, "/other-repo");
+  assert.equal(h.watchers.length, 2);
+});
+
+test("deliver's own archivedAt check sends nothing and never writes the archived agent", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.onRefresh = (_id, call) => {
+    if (call === 3) record.snapshot.archived = true;
+  };
+  h.setDoc("", [comment("c1")]);
+  assert.equal((await c.connect("a")).ok, false);
+  assert.equal(record.sends.length, 0);
+  assert.equal(record.archivedWrites, 0);
+});
+
+test("status of an unconnected agent performs no further agent or watcher I/O", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.ensureRestored();
+  h.agents.listCalls = 0;
+  h.agents.refreshCalls = 0;
+  const status = await c.status("unknown");
+  assert.equal(status.connected, false);
+  assert.equal(h.agents.listCalls, 0);
+  assert.equal(h.agents.refreshCalls, 0);
+  assert.equal(h.watchers.reduce((count, watcher) => count + watcher.fetchCalls, 0), 0);
+});
