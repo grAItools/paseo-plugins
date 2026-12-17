@@ -43,7 +43,7 @@ function pinnedDigest(platformDir: string): string | null {
 }
 
 /** The pinned release's tarball URL for this platform, or null if the pin has no build for it. */
-export function pinnedAssetUrl(deps: Omit<InstallDeps, "runVersion"> = {}): string | null {
+function pinnedAssetUrl(deps: Omit<InstallDeps, "runVersion">): string | null {
   const platform = deps.platform ?? process.platform;
   const arch = deps.arch ?? process.arch;
   const platformDir = goPlatformDir(platform, arch);
