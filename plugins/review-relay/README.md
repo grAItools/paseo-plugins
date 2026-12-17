@@ -73,3 +73,20 @@ npm test
 Tests that start the real binary are skipped when it is missing, and run it with temporary `TMPDIR` and
 `XDG_CONFIG_HOME` so they never touch real reviews. The design and its reviews are in
 [docs/plans/review-relay.md](../../docs/plans/review-relay.md).
+
+### End-to-end test
+
+```bash
+nice node e2e/run.mjs
+```
+
+It starts a second Paseo daemon with its own home, port, `TMPDIR` and `XDG_CONFIG_HOME` under a temporary
+folder, installs this working tree there, and drives the plugin and four Claude Haiku agents through its
+RPCs: the commands, batching, a merge into a queued message, Send now, manual mode, an archived agent,
+and a closed agent after a restart. Your own daemon, agents and reviews are not touched. It needs the
+Paseo desktop app running (for its CLI), `~/.local/bin/review-relay` and a Claude login, and takes about
+6 minutes. Run it by hand, not in CI.
+
+Exit codes: 0 all passed, 1 a failure or a process left running, 2 only inconclusive checks, 3 another
+run is active. On 1 or 2 the logs are kept in `$TMPDIR/rr-e2e-logs-<time>`. Plan and pass criteria:
+[docs/plans/review-relay-e2e.md](../../docs/plans/review-relay-e2e.md).
