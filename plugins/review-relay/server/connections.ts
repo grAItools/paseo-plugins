@@ -73,7 +73,7 @@ interface DecisionResult {
 }
 
 const NOT_CONNECTED = "Not connected to Review Relay. Run /review-relay to connect this agent.";
-const USAGE = "Use /review-relay to connect, or add off, send, view or view files.";
+const USAGE = "Use /review-relay to connect, or add off, send, install or view [files].";
 const RETRY_INTERVAL_MS = 60_000;
 const WATCHER_READY_MS = 30_000;
 const STATUS_CACHE_MS = 5_000;
@@ -291,6 +291,16 @@ export class Connections {
   async usage(agentId: string, arg: string): Promise<{ ok: boolean }> {
     await this.appendIfLive(agentId, "error", `Unknown argument "${arg}". ${USAGE}`);
     return { ok: true };
+  }
+
+  /** `/review-relay install` succeeded: one row saying where the binary landed. */
+  async installed(agentId: string, version: string, binaryPath: string): Promise<void> {
+    await this.appendIfLive(agentId, "info", `Installed Review Relay ${version} at ${binaryPath}`);
+  }
+
+  /** `/review-relay install` failed: the reason, which already names the URL when there is one. */
+  async installFailed(agentId: string, error: string): Promise<void> {
+    await this.appendIfLive(agentId, "error", `Install failed: ${error}`);
   }
 
   /** Delivers every waiting thread now, skipping the quiet timer. Says the outcome in the chat. */

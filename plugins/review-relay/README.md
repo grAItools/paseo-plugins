@@ -9,7 +9,8 @@ Review Relay 0.11.0 or later.
 
 - `/review-relay` in an agent connects it to the review of its working directory (the git top level). One agent is
   connected to a review at a time: connecting another moves the review to it.
-- `/review-relay send` sends every waiting thread now. `/review-relay off` disconnects.
+- `/review-relay send` sends every waiting thread now. `/review-relay off` disconnects. `/review-relay install`
+  downloads the pinned Review Relay release (see Setup) with your consent; nothing is downloaded any other way.
 - `/review-relay view` opens the review's web viewer in a Paseo browser tab of the workspace, showing everything the
   branch changes, uncommitted work included. `/review-relay view files` shows every file instead. Browser tabs need
   the desktop app.
@@ -40,13 +41,23 @@ The plugin looks for the `review-relay` binary in this order:
 1. the path in the plugin's settings;
 2. the Review Relay VS Code extension installed by paseo-vscode (`statiolake.vscode-review-relay`), whose binary is
    under `bin/<os>-<arch>/`;
-3. `review-relay` on the daemon's `PATH`.
+3. the newest version this plugin itself downloaded, under `<PASEO_HOME>/plugin-data/review-relay/bin/`;
+4. `review-relay` on the daemon's `PATH`.
 
 The first of these that runs is used. If it is older than 0.11.0, the plugin refuses it rather than try the next one,
 which would mix versions. Each time `review-relay attach` restarts, the plugin looks for the binary again, so a
 running attach keeps its binary until it exits: after updating Review Relay, reload the plugin to switch at once.
 
-It downloads nothing. Agents need permission to run that binary: an agent that asks for each command stops at a
+When no binary is found, you can download one: `/review-relay install` in an agent, or the button in the plugin's
+settings, downloads the unmodified `review-relay` from
+[Review Relay's GitHub releases](https://github.com/statiolake/review-relay) into the plugin's data folder above. The
+plugin pins one release and its SHA-256 hashes in its own source, streams the archive through the hash before reading
+it, refuses it on a mismatch ("nothing was installed") and requires the binary to report the pinned version. Nothing
+is downloaded without that command or button; declining leaves the plugin working with the binary you already have.
+A newer download does not replace an older one: both stay, and the lookup above takes the newest, so a plugin update
+that bumps the pin never makes a working download unused.
+
+Agents need permission to run that binary: an agent that asks for each command stops at a
 permission prompt, and the queued message waits behind it. Allow the binary in the agent's permission rules.
 
 The daemon, code-server and the agents must agree on `TMPDIR`, where Review Relay keeps the descriptors that let them
@@ -75,8 +86,12 @@ npm run typecheck
 npm test
 ```
 
-Tests that start the real binary are skipped when it is missing, and run it with temporary `TMPDIR` and
-`XDG_CONFIG_HOME` so they never touch real reviews. The design and its reviews are in
+`REVIEW_RELAY_DOWNLOAD_BASE_URL` (optional) replaces the GitHub releases base URL the plugin downloads from; the
+end-to-end test sets it to a local server. `node scripts/pin-review-relay.mjs v<version>` regenerates
+`server/pin.ts` from the release's `SHA256SUMS`, cross-checked against the GitHub release API's digests.
+
+The test that starts the real binary is opt-in (`REVIEW_RELAY_INTEGRATION=1 npm test`) and runs it with
+temporary `TMPDIR` and `XDG_CONFIG_HOME` so it never touches real reviews. The design and its reviews are in
 [docs/plans/review-relay.md](../../docs/plans/review-relay.md).
 
 ### End-to-end test

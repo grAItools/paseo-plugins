@@ -11,9 +11,11 @@ test("off disconnects and send sends now; nothing else does", () => {
   assert.deepEqual(parseCommand("off"), { kind: "disconnect" });
   assert.deepEqual(parseCommand(" off "), { kind: "disconnect" });
   assert.deepEqual(parseCommand("send"), { kind: "send" });
+  assert.deepEqual(parseCommand("install"), { kind: "install" });
   // Manual mode is a setting, not a command: these are unknown arguments.
   assert.deepEqual(parseCommand("manual"), { kind: "usage", arg: "manual" });
   assert.deepEqual(parseCommand("Off"), { kind: "usage", arg: "Off" });
+  assert.deepEqual(parseCommand("Install"), { kind: "usage", arg: "Install" });
 });
 
 test("view opens the branch's review, view files every file", () => {

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { defaultExtensionsJsonPath, findBinary, runVersionDefault } from "./server/binary.ts";
+import { defaultDownloadBinDir, defaultExtensionsJsonPath, findBinary, runVersionDefault } from "./server/binary.ts";
 import { Connections } from "./server/connections.ts";
+import { GITHUB_RELEASES_BASE_URL, installPinned } from "./server/download.ts";
 import { type PaseoApi, paseoAgentPort } from "./server/paseo-ports.ts";
+import { PIN } from "./server/pin.ts";
 import { resolveRoot } from "./server/root.ts";
 import type { Clock } from "./server/types.ts";
 import { Viewers } from "./server/viewer.ts";
@@ -12,7 +14,9 @@ import {
   connectRpc,
   disconnectRpc,
   helloRpc,
+  installRpc,
   type Settings,
+  pinnedReleaseRpc,
   sendNowRpc,
   settingsDefinition,
   statusRpc,
@@ -43,10 +47,18 @@ export default function contribute(server: PluginServerContext) {
     return paseo;
   };
 
+  // The end-to-end test serves the release files from 127.0.0.1 and points this at them; the pin
+  // and the checksum check are the same either way. `downloadSource` names the origin for the UI.
+  const downloadBaseUrl = process.env.REVIEW_RELAY_DOWNLOAD_BASE_URL || GITHUB_RELEASES_BASE_URL;
+  const downloadSource = process.env.REVIEW_RELAY_DOWNLOAD_BASE_URL
+    ? new URL(downloadBaseUrl).host
+    : "github.com/statiolake/review-relay";
+
   const lookupBinary = () =>
     findBinary({
       settingPath: settings.binaryPath,
       extensionsJsonPath: defaultExtensionsJsonPath(),
+      downloadBinDir: defaultDownloadBinDir(),
       envPath: process.env.PATH,
       platform: process.platform,
       arch: process.arch,
@@ -98,6 +110,22 @@ export default function contribute(server: PluginServerContext) {
   server.handle(usageRpc, async ({ agentId, arg }, context) => {
     await take(context);
     return connections.usage(agentId, arg);
+  });
+  server.handle(pinnedReleaseRpc, async () => ({ version: PIN.version, source: downloadSource }));
+  server.handle(installRpc, async ({ agentId }, context) => {
+    await take(context);
+    try {
+      const installed = await installPinned({
+        baseUrl: downloadBaseUrl,
+        runVersion: runVersionDefault,
+      });
+      if (agentId !== undefined) await connections.installed(agentId, installed.version, installed.path);
+      return { ok: true, version: installed.version, path: installed.path };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (agentId !== undefined) await connections.installFailed(agentId, message);
+      return { ok: false, error: message };
+    }
   });
   server.handle(viewerRpc, async ({ agentId, kind }, context) => {
     await take(context);
