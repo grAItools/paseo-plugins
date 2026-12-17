@@ -495,6 +495,54 @@ test("a stop between withdrawing a held message and sending sends its threads ag
   assert.deepEqual(record.released, []);
 });
 
+test("Send now with nothing waiting drops a held message that is out of date", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  h.setDoc("", [comment("c1"), comment("r1", { parentId: "c1", source: "agent", author: "agent" })]);
+  const result = await c.sendNow("a");
+  assert.equal(result.ok, true);
+  assert.equal(record.queue.length, 0);
+  assert.deepEqual(record.released, []);
+  assert.equal(record.snapshot.state!.pending, undefined);
+  assert.equal((await c.status("a")).held, undefined);
+  assert.equal(record.rows.at(-1)!.text, "Nothing waiting to send");
+});
+
+test("the timers don't drop a held message, even with nothing waiting", async (t) => {
+  const { h } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  h.setDoc("", [comment("c1"), comment("r1", { parentId: "c1", source: "agent", author: "agent" })]);
+  h.emit();
+  await h.clock.advance(15 * 60_000);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1"]);
+  assert.equal(record.snapshot.state!.pending!.messageId, "m1");
+});
+
+test("a failed withdrawal of a held message is retried, and its threads go once", async (t) => {
+  const { h } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  h.agents.withdrawFailures.add("m1");
+  await h.clock.advance(1000);
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  h.emit();
+  await h.clock.advance(30_000);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m1"]);
+  assert.equal(record.sends.length, 1);
+  await h.clock.advance(60_000);
+  assert.deepEqual(record.released, []);
+  const later = record.sends.slice(1);
+  assert.equal(later.length, 1);
+  assert.match(later[0]!.text, /body c1/);
+  assert.match(later[0]!.text, /body c2/);
+  assert.deepEqual(record.queue.map((item) => item.id), [later[0]!.messageId]);
+});
+
 test("not_found ends a superseded withdrawal", async (t) => {
   const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
   t.after(() => cleanup(h));

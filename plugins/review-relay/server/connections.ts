@@ -702,8 +702,15 @@ export class Connections {
       const keys = sendAll ? next.waiting.map((thread) => thread.key) : next.fresh.map((thread) => thread.key);
       const shouldSend = keys.length > 0 || next.overallChanged;
       if (!shouldSend) {
-        if (!sameNotified(stored.notified, next.pruned) || stored.overallHash !== next.nextOverallHash) {
-          await this.deps.agents.setState(agentId, { ...stored, notified: next.pruned, overallHash: next.nextOverallHash });
+        let state = stored;
+        // Send now with nothing waiting: a message held after Stop is out of date, so drop it rather
+        // than leave it to go out with the user's next prompt. The timers leave it alone.
+        if (sendAll && stored.pending && (await this.isHeld(agentId, stored.pending.messageId))) {
+          const withdrawn = await this.deps.agents.withdraw(agentId, stored.pending.messageId);
+          if (withdrawn.withdrawn) state = withoutPending(stored);
+        }
+        if (state !== stored || !sameNotified(stored.notified, next.pruned) || stored.overallHash !== next.nextOverallHash) {
+          await this.deps.agents.setState(agentId, { ...state, notified: next.pruned, overallHash: next.nextOverallHash });
         }
         agent.dueForRetry = false;
         agent.failing = false;

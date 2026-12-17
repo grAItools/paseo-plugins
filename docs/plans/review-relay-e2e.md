@@ -83,6 +83,7 @@ Rules the script follows:
 2. **Comments.** Reconnect A. Every wait polls state against a monotonic deadline; none expects an exact time.
    - Batching: post two human comments 4 seconds apart; expect exactly one message with both, no earlier than the quiet time after the second and before a deadline.
    - Merging: first make A busy, so that message stays queued: send A a prompt that runs `sleep 120` (a busy turn queues plugin messages, as measured live). Poll until the plugin's item is in A's queue, post a third comment, and assert one replacement message listing all three and exactly one queue item. Then interrupt A's turn.
+   - Held after Stop: A at a permission prompt, a comment queued, then its turn cancelled, so Paseo holds the queue. After the quiet time nothing has been delivered and `review.status` says `held`. A new comment then delivers the held thread in exactly one message, with the new one. Held again, Send now delivers it in exactly one message, and nothing is held afterwards.
    - "Send now" during the quiet time sends at once.
    - Manual mode, written through the settings document as in step 0: nothing is sent until `review.send-now`.
 3. **Archived agent.** Archive A and post a comment. Expect no message, no row and `archivedAt` unchanged. The thread waits: connect agent B and expect the start message to list it.

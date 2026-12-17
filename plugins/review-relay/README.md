@@ -29,7 +29,7 @@ sends.
 
 Stopping the agent's turn makes Paseo hold its queue, the plugin's message included, until the agent's next message.
 The plugin respects that: its timers never release the hold. "Send now", or a new comment, sends one message with
-the held threads and any new ones.
+the held threads still waiting and any new ones; when nothing is waiting any more, "Send now" drops the held message.
 
 The agent answers with the `review-relay` command line, whose exact path every message quotes.
 

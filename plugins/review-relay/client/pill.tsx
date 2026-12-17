@@ -82,7 +82,7 @@ function ReviewRelayPopover({ agentId, theme, close }: PluginComposerPillPopover
       />
       {data?.held ? (
         <Text style={{ color: colors.foregroundMuted, fontSize: small }}>
-          The agent's turn was stopped, so its message is held. Send now delivers it.
+          The agent's turn was stopped, so its message is held. Send now sends what is still waiting.
         </Text>
       ) : null}
       {data?.error ? <Text style={{ color: colors.statusDanger, fontSize: small }}>{data.error}</Text> : null}

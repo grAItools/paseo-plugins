@@ -378,7 +378,9 @@ Found by the end-to-end test ([review-relay-e2e.md](review-relay-e2e.md)) and me
 - Stopping a turn makes Paseo hold the agent's queue: queued items stay, with `held: true`, while the agent is idle. The next queued send to the agent releases the hold, and the held items are dispatched first. `queue.promote(id, "steer" | "interrupt")` also releases it; `"queue"` is refused.
 - 0.1.1 merged by sending the replacement and then withdrawing the old message. With a held queue the send dispatched the old message first, so the withdrawal came too late and the agent got the same threads twice: on Send now, and on a new comment.
 - Now, when the queued message is held, the plugin withdraws it before sending the replacement. The stored state still names it as superseded while the send runs, so a stop in between sends its threads again on restore; a failed send marks them as not sent, so the retry sends them.
-- The plugin's timers never release a hold: the user stopped the agent on purpose. `review.status` reports `held`, and the pill says "held after Stop", whose popover says Send now delivers it. Send now, or a new comment, sends one message.
+- The plugin's timers never release a hold: the user stopped the agent on purpose. `review.status` reports `held`, and the pill says "held after Stop", whose popover says Send now sends what is still waiting. Send now, or a new comment, sends one message; Send now with nothing waiting withdraws the held message, which is out of date, instead of leaving it to go out with the user's next prompt.
+- One case is left: if the user sends a message to the agent in the milliseconds between the plugin's queue read and its withdrawal, the held message is already on its way and the replacement repeats its threads once.
+- The one way a timer can release a hold: the retry after a failed send that a new comment or Send now started.
 - The slash command's argument parsing moved to `client/command.ts`, with a unit test.
 - The root README has the release steps; the end-to-end test runs before each release and after each Paseo update.
 
