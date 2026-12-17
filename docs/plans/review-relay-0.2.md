@@ -1,6 +1,6 @@
 # Review Relay 0.2: viewer pane, agent tools, binary download
 
-Status: design accepted 2026-12-17 (decisions below); nothing built. Facts are marked **read** (seen in source or docs) or **inferred**. Sources:
+Status: design accepted 2026-12-17 (decisions below), reviewed and approved in two rounds; nothing built. Facts are marked **read** (seen in source or docs) or **inferred**. Sources:
 - `SDK`: `node_modules/@getpaseo/plugin/dist`, version 0.21.3.
 - `hooks.md`: https://paseo.sh/docs/plugins/hooks.md.
 - `RR`: github.com/statiolake/review-relay at tag v0.12.0.
@@ -88,7 +88,7 @@ The three share one idea: **only the daemon's machine talks to Review Relay.** T
   - It is registered with `addWorkspacePanel({ id: "review", params: z.object({ kind: z.enum(["branch","files"]).default("branch") }) })`.
   - Its params accept `{}`, so it should appear in the "+" launcher. This is inferred: the reference says panels whose params reject `{}` are left out of parameterless launchers.
   - It renders `<HtmlFrame fill html={page} onMessage={…} ref={frame} />`.
-  - Requests go to a new RPC, `review.viewer.request {workspaceId, kind, method, path, body}`. Events come from a subscription, `review.viewer.events {workspaceId, kind}`, one per pane, since each kind has its own viewer process. With no viewer running for that kind, the subscription starts none: it waits until `review.viewer.page` has started one.
+  - Requests go to a new RPC, `review.viewer.request {workspaceId, kind, method, path, body}`. Events come from a subscription, `review.viewer.events {workspaceId, kind}`, one per pane, since each kind has its own viewer process. With no viewer running for that kind, the subscription starts none: it waits until `review.viewer.page` has started one. It follows the current viewer process, reading `/v1/events` again when the process restarts.
 - **The server: `server/viewer.ts` is extended.**
   - **Root:** it resolves the review root from the workspace's directory, as connect does.
   - **Requests:** it forwards them to the viewer process with a Node `fetch`, after these checks:
@@ -228,7 +228,7 @@ So the messages name both ways, and the plugin doesn't track which one the agent
 
 Spikes come first. Each runs on the throwaway test daemon, never the live one: a test plugin with an `agent.open.before` hook could reopen every open agent there.
 
-1. **Tools spike (first; gates 0.2.0).** A test plugin attaches one tool through `agent.open.before`, in a test config with Paseo tools on (the end-to-end config turns them off). The hook logs `request.capabilities.tools`. Checks, with a Claude agent in `default` and `bypassPermissions`:
+1. **Tools spike (first; gates 0.2.0).** A test plugin attaches one tool through `agent.open.before`, in a test config with Paseo tools on (the end-to-end config turned them off until 0.2). The hook logs `request.capabilities.tools`. Checks, with a Claude agent in `default` and `bypassPermissions`:
    - whether the tool is delivered, and the name the agent sees;
    - whether a call asks for permission;
    - whether an unconnected agent is reopened when the plugin reloads;
@@ -310,3 +310,19 @@ The end-to-end test already posts comments as `source:"human"` through the revie
 
 0.3 adds:
 - A comment written in the pane is `source:"human"`, and reaches the agent like one from VS Code.
+
+## Review log
+
+In-house Engineer (GLM-5.3, high effort), 2026-12-17.
+
+**Round 1: changes requested.** Every finding was checked against the sources and accepted:
+- the viewer lease would have stopped a viewer still used by a browser tab;
+- tools could be refused right after a daemon restart;
+- a plain `HtmlFrame` import could break the whole client entry on an older app;
+- the page's icon was missing;
+- the end-to-end config needs tools on;
+- events were not tied to a pane's kind;
+- a pane had no recovery after its viewer stopped;
+- `reply` couldn't move a thread.
+
+**Round 2: approved.** Two nits were applied: a stale note in the spike section, and the event subscription following a restarted viewer.
