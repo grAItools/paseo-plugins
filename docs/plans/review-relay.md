@@ -372,6 +372,16 @@ From the live tests:
 - The plugin is shown as "grAItools Review Relay" (manifest, settings tab, pill). Its id stays `review-relay`, so installs, tags and the agents' stored metadata carry over; the chat rows and agent messages still say "Review Relay", the tool they talk about.
 - The watcher looks for the binary again before each restart of `review-relay attach`, and a missing binary is retried with backoff rather than failing for good, so a removed old version's folder no longer leaves it offline, and an update takes effect at the next restart. A running `attach` is not restarted for an update; the README says to reload the plugin. The pill shows the binary the last lookup found, which can differ from the one a running `attach` uses until then.
 
+## 0.1.2
+
+Found by the end-to-end test ([review-relay-e2e.md](review-relay-e2e.md)) and measured on a test daemon (Paseo 0.21.5):
+- Stopping a turn makes Paseo hold the agent's queue: queued items stay, with `held: true`, while the agent is idle. The next queued send to the agent releases the hold, and the held items are dispatched first. `queue.promote(id, "steer" | "interrupt")` also releases it; `"queue"` is refused.
+- 0.1.1 merged by sending the replacement and then withdrawing the old message. With a held queue the send dispatched the old message first, so the withdrawal came too late and the agent got the same threads twice: on Send now, and on a new comment.
+- Now, when the queued message is held, the plugin withdraws it before sending the replacement. The stored state still names it as superseded while the send runs, so a stop in between sends its threads again on restore; a failed send marks them as not sent, so the retry sends them.
+- The plugin's timers never release a hold: the user stopped the agent on purpose. `review.status` reports `held`, and the pill says "held after Stop", whose popover says Send now delivers it. Send now, or a new comment, sends one message.
+- The slash command's argument parsing moved to `client/command.ts`, with a unit test.
+- The root README has the release steps; the end-to-end test runs before each release and after each Paseo update.
+
 ## Known limitations in 0.1.0
 
 From the second review of the connection manager, left for later because each needs a failed write or a shutdown at an exact moment:

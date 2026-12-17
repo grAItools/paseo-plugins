@@ -40,5 +40,17 @@ To add a plugin:
 3. Run `npm install` at the root and commit `package-lock.json`; `npm ci` fails without it.
 4. Add a row to the table above.
 
+## Release
+
+Each plugin is released on its own:
+
+1. Raise `version` in the plugin's `package.json`, and run `npm install` at the root so `package-lock.json` follows.
+2. Run `npm run typecheck` and `npm test`. For review-relay, also run its [end-to-end test](plugins/review-relay/README.md#end-to-end-test).
+3. Open a pull request; it is squash-merged.
+4. Tag the merge commit with an annotated tag `<id>-v<version>` and push the tag. There are no GitHub releases.
+
+After updating Paseo, run review-relay's end-to-end test again: it is the check most likely to catch a change in
+Paseo that the unit tests can't see.
+
 Before 2026-12-02 this repository was `paseo-claude-enhancements`, with that plugin at its root. An install from then
 cannot update past the move: remove it, which deletes its settings, and install it again from the new source.

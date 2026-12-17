@@ -93,6 +93,8 @@ interface AgentRecord {
   snapshot: AgentSnapshot;
   queue: QueueItemInfo[];
   sends: { text: string; messageId: string }[];
+  /** Held items a later send released: delivered as they were. */
+  released: string[];
   rows: { level: "info" | "error"; text: string }[];
   stateWrites: number;
   archivedWrites: number;
@@ -127,6 +129,7 @@ class FakeAgents {
       },
       queue: [],
       sends: [],
+      released: [],
       rows: [],
       stateWrites: 0,
       archivedWrites: 0,
@@ -176,6 +179,9 @@ class FakeAgents {
           throw new Error("send failed");
         }
         record.sends.push({ text, messageId });
+        // As measured on Paseo 0.21.5: a send releases a held queue, and the held items go first.
+        for (const item of record.queue.filter((queued) => queued.held)) record.released.push(item.id);
+        record.queue = record.queue.filter((queued) => !queued.held);
         if (!record.queue.some((item) => item.id === messageId)) record.queue.push({ id: messageId, state: "queued" });
       },
       queueList: async (id) => [...(this.records.get(id)?.queue ?? [])],
@@ -204,6 +210,11 @@ class FakeAgents {
   dispatch(id: string): void {
     const record = this.records.get(id)!;
     record.queue = [];
+  }
+
+  /** The user stopped the agent's turn: Paseo holds what is queued. */
+  hold(id: string): void {
+    for (const item of this.records.get(id)!.queue) item.held = true;
   }
 }
 
@@ -401,6 +412,89 @@ test("merge sends first, carries old keys and overall, then withdraws", async (t
   assert.match(record.sends.at(-1)!.text, /The overall comment changed/);
 });
 
+test("a held message is withdrawn before its replacement is sent, so it isn't delivered twice", async (t) => {
+  const { h } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  await h.clock.advance(1000);
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  h.emit();
+  await h.clock.advance(30_000);
+  assert.deepEqual(record.released, []);
+  assert.ok(h.agents.operations.indexOf("withdraw:a:m1") < h.agents.operations.indexOf("send:a:m2"));
+  assert.equal(h.agents.operations.filter((op) => op === "withdraw:a:m1").length, 1);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m2"]);
+  assert.deepEqual(record.snapshot.state!.pending!.keys, [key("c2"), key("c1")]);
+  assert.equal(record.snapshot.state!.pending!.supersedes, undefined);
+  assert.match(record.sends.at(-1)!.text, /body c1/);
+  assert.match(record.sends.at(-1)!.text, /body c2/);
+});
+
+test("Send now delivers a held message once", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  assert.equal((await c.status("a")).held, true);
+  const result = await c.sendNow("a");
+  assert.equal(result.ok, true);
+  assert.deepEqual(record.released, []);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m2"]);
+  assert.match(record.sends.at(-1)!.text, /body c1/);
+  assert.equal((await c.status("a")).held, undefined);
+});
+
+test("the timers leave a held message alone", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  const operations = h.agents.operations.length;
+  await h.clock.advance(15 * 60_000);
+  assert.deepEqual(h.agents.operations.slice(operations).filter((op) => !op.startsWith("state:")), []);
+  assert.deepEqual(record.queue.map((item) => ({ id: item.id, held: item.held })), [{ id: "m1", held: true }]);
+  const status = await c.status("a");
+  assert.equal(status.held, true);
+});
+
+test("a failed send after withdrawing a held message sends its threads again", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  record.failSends = 2;
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  assert.equal((await c.sendNow("a")).ok, false);
+  assert.equal(record.queue.length, 0);
+  assert.equal(record.snapshot.state!.pending, undefined);
+  assert.equal(record.snapshot.state!.notified[key("c1")], undefined);
+  await h.clock.advance(60_000);
+  assert.deepEqual(record.queue.map((item) => item.id), ["m3"]);
+  assert.match(record.sends.at(-1)!.text, /body c1/);
+  assert.match(record.sends.at(-1)!.text, /body c2/);
+});
+
+test("a stop between withdrawing a held message and sending sends its threads again on restore", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  record.failSends = 2;
+  record.failStateAttempts.add(record.stateAttempts + 2); // the rollback write fails too
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  assert.equal((await c.sendNow("a")).ok, false);
+  assert.equal(record.snapshot.state!.pending!.supersedes, "m1");
+  await c.stop();
+  const restored = h.make();
+  await restored.ensureRestored();
+  await h.settle();
+  await h.clock.advance(60_000);
+  assert.match(record.sends.at(-1)!.text, /body c1/);
+  assert.match(record.sends.at(-1)!.text, /body c2/);
+  assert.deepEqual(record.released, []);
+});
+
 test("not_found ends a superseded withdrawal", async (t) => {
   const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
   t.after(() => cleanup(h));
@@ -469,7 +563,7 @@ test("an archived agent is forgotten without sends or archived writes", async (t
   assert.equal(result.ok, false);
   assert.equal(record.sends.length, 1);
   assert.equal(record.archivedWrites, 0);
-  assert.deepEqual(record.queue, []);
+  assert.equal(record.queue.length, 0);
   assert.equal((await c.status("a")).connected, false);
 });
 

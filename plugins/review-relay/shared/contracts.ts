@@ -81,6 +81,11 @@ export const ReviewStatus = z.object({
   mode: z.enum(["auto", "manual"]),
   /** Set when a notified thread has had no answer for more than 10 minutes (auto mode only). */
   unansweredMinutes: z.number().int().optional(),
+  /**
+   * The plugin's message is held: the user stopped the agent's turn, and Paseo keeps queued messages
+   * until the next one. Send now or a new comment delivers it; the plugin's timers never do.
+   */
+  held: z.boolean().optional(),
   /** The last error for this agent or its root, if any. */
   error: z.string().optional(),
 });

@@ -13,8 +13,9 @@ Review Relay 0.11.0 or later.
 - `/review-relay view` opens the review's web viewer in a Paseo browser tab of the workspace, showing everything the
   branch changes, uncommitted work included. `/review-relay view files` shows every file instead. Browser tabs need
   the desktop app.
-- A pill above the composer shows `Review · N waiting`, `Review · offline`, or `Review · no answer for N min`. Its
-  popover shows the root, the binary and its version, the daemon's `TMPDIR`, and has "Send now" and "Disconnect".
+- A pill above the composer shows `Review · N waiting`, `Review · offline`, `Review · held after Stop`, or
+  `Review · no answer for N min`. Its popover shows the root, the binary and its version, the daemon's `TMPDIR`, and
+  has "Send now" and "Disconnect".
 - Short rows in the agent's chat answer each command: connected, disconnected, nothing waiting, not connected, an
   unknown argument, and errors.
 - Archiving an agent disconnects it. The plugin forgets it and writes nothing to it; its waiting threads stay in the
@@ -25,6 +26,10 @@ comments, the plugin waits until there have been none for 30 seconds (at most 2 
 one message to the agent listing the new waiting threads. Messages are queued, so they never interrupt a running turn;
 a message still in the queue is replaced by one that also lists the newer threads. In manual mode, only "Send now"
 sends.
+
+Stopping the agent's turn makes Paseo hold its queue, the plugin's message included, until the agent's next message.
+The plugin respects that: its timers never release the hold. "Send now", or a new comment, sends one message with
+the held threads and any new ones.
 
 The agent answers with the `review-relay` command line, whose exact path every message quotes.
 
@@ -82,10 +87,10 @@ nice node e2e/run.mjs
 
 It starts a second Paseo daemon with its own home, port, `TMPDIR` and `XDG_CONFIG_HOME` under a temporary
 folder, installs this working tree there, and drives the plugin and four Claude Haiku agents through its
-RPCs: the commands, batching, a merge into a queued message, Send now, manual mode, an archived agent,
-and a closed agent after a restart. Your own daemon, agents and reviews are not touched. It needs the
+RPCs: the commands, batching, a merge into a queued message, a message held after Stop, Send now, manual mode,
+an archived agent, and a closed agent after a restart. Your own daemon, agents and reviews are not touched. It needs the
 Paseo desktop app running (for its CLI), `~/.local/bin/review-relay` and a Claude login, and takes about
-6 minutes. Run it by hand, not in CI.
+6 minutes. Run it by hand, not in CI: before each release, and after each Paseo update.
 
 Exit codes: 0 all passed, 1 a failure or a process left running, 2 only inconclusive checks, 3 another
 run is active. On 1 or 2 the logs are kept in `$TMPDIR/rr-e2e-logs-<time>`. Plan and pass criteria:

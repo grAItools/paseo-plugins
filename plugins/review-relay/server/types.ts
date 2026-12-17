@@ -90,6 +90,11 @@ export interface QueueItemInfo {
   id: string;
   /** e.g. "queued" | "dispatching"; whatever the daemon reports. */
   state?: string;
+  /**
+   * Paseo holds an agent's queue after its turn is stopped, until the next message to it. That
+   * message releases the hold, and the held items go first.
+   */
+  held?: boolean;
 }
 
 export type WithdrawResult =

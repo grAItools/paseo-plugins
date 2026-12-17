@@ -8,8 +8,9 @@ import { disconnectRpc, sendNowRpc, statusRpc } from "../shared/contracts.ts";
 
 const REFETCH_INTERVAL_MS = 5_000;
 
-function pillLabel(online: boolean, waiting: number, unansweredMinutes?: number): string {
+function pillLabel(online: boolean, waiting: number, unansweredMinutes?: number, held?: boolean): string {
   if (!online) return "Review · offline";
+  if (held) return "Review · held after Stop";
   if (unansweredMinutes !== undefined) return `Review · no answer for ${unansweredMinutes} min`;
   return `Review · ${waiting} waiting`;
 }
@@ -27,7 +28,7 @@ export function ReviewRelayPill({ agentId, openPopover }: PluginComposerPillItem
   return (
     <ComposerPill
       icon="MessageSquare"
-      label={pillLabel(data.online, data.waiting, data.unansweredMinutes)}
+      label={pillLabel(data.online, data.waiting, data.unansweredMinutes, data.held)}
       onPress={() => openPopover(ReviewRelayPopover)}
     />
   );
@@ -79,6 +80,11 @@ function ReviewRelayPopover({ agentId, theme, close }: PluginComposerPillPopover
         label="State"
         value={data ? (data.online ? `${data.waiting} waiting` : "offline") : null}
       />
+      {data?.held ? (
+        <Text style={{ color: colors.foregroundMuted, fontSize: small }}>
+          The agent's turn was stopped, so its message is held. Send now delivers it.
+        </Text>
+      ) : null}
       {data?.error ? <Text style={{ color: colors.statusDanger, fontSize: small }}>{data.error}</Text> : null}
       {status.error ? (
         <Text style={{ color: colors.statusDanger, fontSize: small }}>{String(status.error)}</Text>
