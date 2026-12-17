@@ -12,9 +12,13 @@ const BINARY = "/home/enriqueg/.local/bin/review-relay";
 const TEMP_BASE = "/tmp/opencode";
 const execFileAsync = promisify(execFile);
 
+// Opt-in: this file runs the real review-relay. REVIEW_RELAY_INTEGRATION=1 npm test includes it;
+// the plain npm test never touches the binary.
+const OPT_IN = process.env.REVIEW_RELAY_INTEGRATION === "1";
+
 test(
   "real attach supports comments and leaves no child behind",
-  { skip: !existsSync(BINARY), timeout: 20_000 },
+  { skip: !OPT_IN || !existsSync(BINARY), timeout: 20_000 },
   async () => {
     const repo = await mkdtemp(path.join(TEMP_BASE, "review-relay-watcher-repo-"));
     const tmp = await mkdtemp(path.join(TEMP_BASE, "review-relay-watcher-tmp-"));
