@@ -278,6 +278,29 @@ test("concurrent calls share one download", async () => {
   });
 });
 
+test("a version run that hangs is cut off by the installer's own deadline", async () => {
+  await withTempHome(async (home) => {
+    await withRelease(goodArchive(), async (served) => {
+      const result = await installPinned(
+        deps(home, served.url, {
+          // A runner that never settles, and a deadline of a few real milliseconds: the install
+          // must fail with the deadline message instead of waiting on the runner.
+          runVersion: () => new Promise<string>(() => {}),
+          versionTimeoutMs: 20,
+        }),
+      ).then(
+        () => {
+          throw new Error("the install should have failed");
+        },
+        (error: unknown) => {
+          assert.match(error instanceof Error ? error.message : String(error), /did not run "version".*timed out/);
+        },
+      );
+      assert.deepEqual(await readdir(binDir(home)).catch(() => []), []);
+    });
+  });
+});
+
 test("a downloaded folder of another version does not stop the pin from being installed", async () => {
   await withTempHome(async (home) => {
     // An older download is on disk (the lookup still uses it); install must fetch the pin anyway.

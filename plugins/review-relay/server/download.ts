@@ -19,8 +19,10 @@ export interface InstallDeps {
   fetch?: FetchLike;
   /** Replaces the Paseo home (`~/.paseo`); tests give a mkdtemp folder. */
   home?: string;
-  /** Runs `<path> version` and returns trimmed stdout; throws if it fails. */
+  /** Runs `<path> version` and returns its trimmed stdout; throws if it fails. */
   runVersion(binaryPath: string): Promise<string>;
+  /** Bound on each `<binary> version` run the installer waits for. Default 15 s. */
+  versionTimeoutMs?: number;
   platform?: NodeJS.Platform;
   arch?: string;
 }
@@ -33,6 +35,7 @@ export interface InstallResult {
 export class InstallError extends Error {}
 
 const DOWNLOAD_TIMEOUT_MS = 120_000;
+const VERSION_TIMEOUT_MS = 15_000;
 
 let inFlight: Promise<InstallResult> | null = null;
 
@@ -71,9 +74,10 @@ async function runInstall(deps: InstallDeps): Promise<InstallResult> {
   const runVersion = deps.runVersion;
   const platform = deps.platform ?? process.platform;
   const root = path.join(deps.home ?? paseoHomeDir(), "plugin-data", "review-relay", "bin");
+  const versionTimeoutMs = deps.versionTimeoutMs ?? VERSION_TIMEOUT_MS;
 
   // The pinned folder already holds a working binary of that version: reuse it.
-  const existing = await pinnedBinary(root, PIN.version, runVersion, platform);
+  const existing = await pinnedBinary(root, PIN.version, runVersion, platform, versionTimeoutMs);
   if (existing) return { version: PIN.version, path: existing };
 
   const url = pinnedAssetUrl(deps);
@@ -120,10 +124,15 @@ async function runInstall(deps: InstallDeps): Promise<InstallResult> {
     await writeFile(binaryPath, entry.data, { mode: 0o755 });
     await chmod(binaryPath, 0o755);
 
-    // 3. Require the pinned version before anything is renamed into place.
+    // 3. Require the pinned version before anything is renamed into place. The installer bounds
+    // this itself: a runner injected without its own timeout must not be able to hang the install.
     let output: string;
     try {
-      output = await runVersion(binaryPath);
+      output = await withTimeout(
+        runVersion(binaryPath),
+        versionTimeoutMs,
+        `timed out after ${versionTimeoutMs / 1000} s`,
+      );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new InstallError(
@@ -142,7 +151,7 @@ async function runInstall(deps: InstallDeps): Promise<InstallResult> {
     try {
       await rename(temp, versionFolder);
     } catch (error) {
-      const again = await pinnedBinary(root, PIN.version, runVersion, platform);
+      const again = await pinnedBinary(root, PIN.version, runVersion, platform, versionTimeoutMs);
       if (again) return { version: PIN.version, path: again };
       const message = error instanceof Error ? error.message : String(error);
       throw new InstallError(`installing Review Relay ${PIN.version} into ${versionFolder} failed: ${message}`);
@@ -162,11 +171,17 @@ async function pinnedBinary(
   version: string,
   runVersion: (p: string) => Promise<string>,
   platform: NodeJS.Platform,
+  versionTimeoutMs: number,
 ): Promise<string | null> {
   const exe = platform === "win32" ? "review-relay.exe" : "review-relay";
   const binaryPath = path.join(root, version, exe);
   try {
-    if (parseVersion(await runVersion(binaryPath)) === version) return binaryPath;
+    const output = await withTimeout(
+      runVersion(binaryPath),
+      versionTimeoutMs,
+      `timed out after ${versionTimeoutMs / 1000} s`,
+    );
+    if (parseVersion(output) === version) return binaryPath;
   } catch {
     return null;
   }
