@@ -32,7 +32,7 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
   return (
     <>
       {settings.saveError ? <SettingsRow label="Not saved" error={String(settings.saveError)} /> : null}
-      <SettingsSection title="Review Relay">
+      <SettingsSection title="grAItools Review Relay">
         <SettingsCard>
           <TextField
             label="Binary path"

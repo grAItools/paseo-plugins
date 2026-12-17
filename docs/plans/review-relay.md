@@ -369,6 +369,7 @@ Relied on, not seen: a message reopening a closed agent. Both attempts had the a
 From the live tests:
 - `/review-relay off` and `send` on an agent that isn't connected used to fail silently (the slash command drops RPC results). Now every command answers with a timeline row: not connected, nothing waiting, a failed send (also a second one during a run of failures, which the timers report only once), a failed disconnect, an unknown argument. Rows are never written to an archived agent.
 - A binary older than Review Relay 0.11.0 is refused, with a message naming it, instead of falling through to the next candidate. Output without a version number (a development build) is accepted.
+- The plugin is shown as "grAItools Review Relay" (manifest, settings tab, pill). Its id stays `review-relay`, so installs, tags and the agents' stored metadata carry over; the chat rows and agent messages still say "Review Relay", the tool they talk about.
 - The watcher looks for the binary again before each restart of `review-relay attach`, and a missing binary is retried with backoff rather than failing for good, so a removed old version's folder no longer leaves it offline, and an update takes effect at the next restart. A running `attach` is not restarted for an update; the README says to reload the plugin. The pill shows the binary the last lookup found, which can differ from the one a running `attach` uses until then.
 
 ## Known limitations in 0.1.0

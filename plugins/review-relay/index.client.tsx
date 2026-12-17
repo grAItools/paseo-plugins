@@ -53,9 +53,9 @@ export default function contribute(client: PluginClientContext) {
       schema: TimelineRow,
       Component: TimelineRowComponent,
     }),
-    client.addComposerPillItem({ id: "review-relay", title: "Review Relay", Component: ReviewRelayPill }),
+    client.addComposerPillItem({ id: "review-relay", title: "grAItools Review Relay", Component: ReviewRelayPill }),
     client.addScreen({ id: VIEWER_SCREEN_ID, title: "Review Relay viewer", Component: ViewerScreen }),
-    client.addSettingsScreen({ id: "main", title: "Review Relay", icon: "MessageSquare", Component: SettingsScreen }),
+    client.addSettingsScreen({ id: "main", title: "grAItools Review Relay", icon: "MessageSquare", Component: SettingsScreen }),
   ];
   return () => {
     for (const cleanup of cleanups) cleanup();

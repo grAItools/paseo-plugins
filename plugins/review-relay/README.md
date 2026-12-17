@@ -1,4 +1,4 @@
-# Review Relay
+# grAItools Review Relay
 
 A [Paseo](https://paseo.sh) plugin that connects an agent to a [Review Relay](https://github.com/statiolake/review-relay)
 review. You write comment threads in the middle of the code, in VS Code or in the Review Relay viewer; the agent is
