@@ -1,6 +1,6 @@
 # Review Relay 0.2: viewer pane, agent tools, binary download
 
-Status: design accepted 2026-12-17 (decisions below), reviewed and approved in two rounds; nothing built. Facts are marked **read** (seen in source or docs) or **inferred**. Sources:
+Status: design accepted 2026-12-17 (decisions below), reviewed and approved in two rounds. 0.2.0 (agent tools, binary download) built 2026-12-18, see [Built in 0.2.0](#built-in-020); 0.3.0 (viewer pane) not started. Facts are marked **read** (seen in source or docs) or **inferred**. Sources:
 - `SDK`: `node_modules/@getpaseo/plugin/dist`, version 0.21.3.
 - `hooks.md`: https://paseo.sh/docs/plugins/hooks.md.
 - `RR`: github.com/statiolake/review-relay at tag v0.12.0.
@@ -310,6 +310,24 @@ The end-to-end test already posts comments as `source:"human"` through the revie
 
 0.3 adds:
 - A comment written in the pane is `source:"human"`, and reaches the agent like one from VS Code.
+
+## Built in 0.2.0
+
+Built by two delegated agents in worktrees, each diff reviewed against this plan, then merged into `review-relay-0.2`.
+
+**Agent tools** as designed in section 2: five `review_relay_*` tools, attached in `agent.open.before` to interactive sessions with tools and stored Review Relay state; `ensureRestored` before every check; writes always as the agent; reload on connect only when the agent is idle with no background work.
+
+**Binary download** as designed in section 3, with these differences:
+- The release archives are GNU tar (magic `ustar␠␠\0`), not POSIX ustar. The first reader accepted only POSIX and refused the real archive; its unit tests built POSIX archives by hand, so only the end-to-end run, which serves the real release, found it. The reader now accepts both, and a unit test builds its archive with `tar --format=gnu`.
+- `<binary> version` runs inside the installer have their own 15 s deadline, as well as the download's 120 s per read.
+- The real-binary unit test (`watcher.integration.test.ts`) is now opt-in, `REVIEW_RELAY_INTEGRATION=1`; the end-to-end test covers the real binary.
+- Deferred to the first pin bump, since none of them does anything while the pin is the only version: the popover showing both versions when the extension and a download differ, offering the new version after a bump, and "Remove old versions". The button doesn't show the download size.
+
+**Error text fix.** The watcher reads `body.error` from the server's error answers, falling back to `message`.
+
+**Test results, 2026-12-18:** typecheck clean; 185 unit tests, 184 pass and 1 skipped (the opt-in real-binary test); end-to-end 39 of 39 in about 4.5 minutes, nothing left running. Two earlier end-to-end runs failed: one on the GNU tar reader above, one on a race in the test's archive step, now fixed (see [review-relay-e2e.md](review-relay-e2e.md), step 3).
+
+**End-to-end checks added** (see [review-relay-e2e.md](review-relay-e2e.md)): the start message names the tools; a reply through `review_relay_reply` lands as the agent's, with no shell call and no notification for the answered thread; a download with a wrong checksum installs nothing; the real pinned release installs into the test home and runs.
 
 ## Review log
 

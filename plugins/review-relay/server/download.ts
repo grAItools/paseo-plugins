@@ -280,8 +280,9 @@ function readSingleEntry(gzip: Buffer, name: string): TarEntry {
   return { name: entryName, data: Buffer.from(data) };
 }
 
+/** POSIX ustar ("ustar\0" "00") or GNU tar ("ustar  \0"), which the release archives use. */
 function isUstar(header: Buffer): boolean {
-  return readString(header.subarray(257, 263)) === "ustar";
+  return header.subarray(257, 262).toString("latin1") === "ustar";
 }
 
 function readString(block: Buffer): string {

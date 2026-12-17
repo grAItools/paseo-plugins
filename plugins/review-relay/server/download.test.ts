@@ -2,7 +2,7 @@
 // serves gzip'd ustar archives built in-test; the "binary" is a shell script printing a version.
 // Never touches the real ~/.paseo: every home is a mkdtemp folder.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -185,6 +185,24 @@ test("a checksum mismatch fails and leaves nothing installed", async () => {
       false,
     );
   });
+});
+
+test("a GNU tar archive, the format of the real releases, installs", async () => {
+  // Review Relay's release archives carry the GNU magic "ustar  \0", not POSIX "ustar\0" "00".
+  const work = await mkdtemp(path.join(tmpdir(), "review-relay-gnutar-"));
+  try {
+    await writeFile(path.join(work, "review-relay"), fakeBinary(PIN.version), { mode: 0o755 });
+    const tar = execFileSync("tar", ["--format=gnu", "-cf", "-", "-C", work, "review-relay"]);
+    assert.equal(tar.subarray(257, 265).toString("latin1"), "ustar  \0", "the archive really is GNU format");
+    await withTempHome(async (home) => {
+      await withRelease(gzipSync(tar), async (served) => {
+        const installed = await installPinned(deps(home, served.url));
+        assert.equal(installed.path, path.join(binDir(home), PIN.version, "review-relay"));
+      });
+    });
+  } finally {
+    await rm(work, { recursive: true, force: true });
+  }
 });
 
 test("a wrong entry name is refused", async () => {
