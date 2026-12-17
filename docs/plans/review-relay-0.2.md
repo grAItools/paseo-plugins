@@ -77,8 +77,8 @@ The three share one idea: **only the daemon's machine talks to Review Relay.** T
 
 - **The page.** A new RPC, `review.viewer.page {workspaceId, kind}`:
   - starts or reuses the `--no-window` viewer for the root and kind, as `server/viewer.ts` does today;
-  - fetches `/`, `style.css`, `highlight/highlight.min.js` and `app.js` from it;
-  - returns one HTML string, with those files inlined and a shim script placed before `app.js`.
+  - fetches the four files `/` names (`icon.svg`, `style.css`, `highlight/highlight.min.js`, `app.js`) from it, and fails if `/` names any other;
+  - returns one HTML string, with those files inlined (the icon as a `data:` URL) and a shim script placed before `app.js`.
   The page is about 220 KB, fetched once per pane open and cached per viewer process.
 - **The shim, in the page:**
   - `window.fetch` for `/v1/…` posts `{type:"request", id, method, path, body}` to the host and resolves with `{status, body}` from the host's reply, as a `Response`.
@@ -88,14 +88,18 @@ The three share one idea: **only the daemon's machine talks to Review Relay.** T
   - It is registered with `addWorkspacePanel({ id: "review", params: z.object({ kind: z.enum(["branch","files"]).default("branch") }) })`.
   - Its params accept `{}`, so it should appear in the "+" launcher. This is inferred: the reference says panels whose params reject `{}` are left out of parameterless launchers.
   - It renders `<HtmlFrame fill html={page} onMessage={…} ref={frame} />`.
-  - Requests go to a new RPC, `review.viewer.request {workspaceId, kind, method, path, body}`. Events come from a subscription, `review.viewer.events {workspaceId}`.
+  - Requests go to a new RPC, `review.viewer.request {workspaceId, kind, method, path, body}`. Events come from a subscription, `review.viewer.events {workspaceId, kind}`, one per pane, since each kind has its own viewer process. With no viewer running for that kind, the subscription starts none: it waits until `review.viewer.page` has started one.
 - **The server: `server/viewer.ts` is extended.**
   - **Root:** it resolves the review root from the workspace's directory, as connect does.
   - **Requests:** it forwards them to the viewer process with a Node `fetch`, after these checks:
     - an allowlist of the methods and paths the page uses;
     - `source:"human"` forced on comment writes from the page.
   - **Events:** the subscription reads the viewer's `/v1/events` SSE stream and relays `state` and `navigate`.
-  - **Lifetime:** each viewer process is held by a lease the panel renews: an RPC every 30 s, released on unmount or after 90 s without renewal. The last lease to go stops the process, so viewers no longer run until the plugin stops.
+  - **Lifetime.** A viewer process is kept while anything holds it:
+    - a pane holds a lease it renews every 30 s, released on unmount or after 90 s without renewal;
+    - a browser-tab open (the fallback, `review.viewer`) holds it until the plugin stops, as today, since a browser tab can't renew.
+    The process stops when no lease and no browser-tab hold remain.
+  - **Recovery.** A pane whose request fails because the viewer is gone (a phone app that slept past its lease, for example) calls `review.viewer.page` again. That restarts the viewer and reloads the frame.
 - **`/review-relay view [files]`** opens the panel with `workspaceLayout.open` instead of the browser. The slash command's context has `workspaceLayout` (read, SDK `client/contracts.d.ts:493-503`).
 - **No version coupling.** The page and the API come from the same binary.
 
@@ -105,7 +109,8 @@ The three share one idea: **only the daemon's machine talks to Review Relay.** T
 - **Load.** The page polls `files` and `view`, and each poll is now an RPC through the daemon. Expected to be fine; measure it in the spike.
 - **App version.**
   - The installed 0.21.5 desktop app's web bundle contains `HtmlFrame` (read: found in its JS bundle). Whether the native apps have it is unknown.
-  - The docs give no version for it ("not yet assigned"). Guard with `typeof HtmlFrame === "function"`, falling back to today's `openBrowser`.
+  - The docs give no version for it ("not yet assigned").
+  - A plain `import { HtmlFrame }` could break the whole client entry on an app without it, if the host links plugin imports as ESM. Instead the panel reads it from a namespace import, `import * as ui from "@getpaseo/plugin/client/ui"`, then `typeof ui.HtmlFrame === "function"`. A missing property is `undefined`, not a link error. When it is missing, the panel offers today's `openBrowser`. Spike 3 checks this on the oldest app at hand.
 - **The page depends on the viewer's HTML layout.** The plugin inlines the files the page names, so a renamed asset in a later Review Relay breaks inlining. Fail loudly and fall back to the browser tab.
 
 ## 2. Agent tools
@@ -131,12 +136,13 @@ All are named `review_relay_*`, act on the review the calling agent is connected
 | Tool | Request | Notes |
 |---|---|---|
 | `list_comments {path?, unresolved = true}` | `GET /v1/comments` | Returns threads as text (id, path:line, author, body) and `structuredContent` |
-| `reply {commentId, body}` | `POST /v1/comments/{id}/replies` | Path and lines are copied from the thread; `source:"agent"` and author `Agent` are forced |
+| `reply {commentId, body, path?, line?, endLine?}` | `POST /v1/comments/{id}/replies` | A reply moves the thread, as with the CLI. Without a location, the thread's own is used. `source:"agent"` and author `Agent` are forced |
 | `add_comment {path, line, endLine?, body}` | `POST /v1/comments` | Zero-based lines, as in the messages |
 | `resolve {commentId, resolved = true}` | `PUT /v1/comments/{id}/resolved` | The description says only when the user asks |
 | `edit_comment {commentId, body}` | `PATCH /v1/comments/{id}` | Only the agent's own comments (`source:"agent"`); there is no CLI command for this today |
 
 Rules for every tool:
+- **After a restart:** each call first awaits `connections.ensureRestored()`. Otherwise a tool called right after a daemon restart, before the plugin's scan has finished, would be wrongly refused.
 - **Refusals:** a caller not connected (`agents.get(id)` and `roots.get(root).agentId` must both match) or a subagent (`parentAgentId` set) gets `isError` and "Not connected to Review Relay; the user connects with /review-relay".
 - **Inputs:** `commentId` must match a UUID before it enters a path. `source` is never an input.
 - **Retries:** writes are not retried.
@@ -263,10 +269,11 @@ Releases:
 - **0.3.0:** the viewer pane. It is the largest piece and depends on spike 1 in the real app.
 - Agent tools go through the watcher. The pane goes through the viewer process the plugin already runs. Neither opens a port the app must reach.
 
-Each release adds end-to-end checks:
+Each release adds end-to-end checks. The end-to-end config turns Paseo tools on for 0.2, with every built-in group off, as in the tools spike; plugin tools follow that switch.
 - the tools reply and resolve, and refuse an unconnected agent;
 - a download into the test home against a local file server with a matching and a wrong checksum;
-- the pane's request RPC and event subscription.
+- the pane's request RPC and event subscription;
+- that a 2.1 MB `/v1/view` answer passes through the plugin RPC as well as the frame.
 
 ## Decisions (2026-12-17)
 
