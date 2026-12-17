@@ -1,4 +1,4 @@
-# Claude enhancements
+# grAItools Claude Enhancements
 
 A [Paseo](https://paseo.sh) plugin for Claude Code agents. Requires Paseo 0.19.3 or later. Both features are off
 until you turn them on in the plugin's settings screen (Settings → Plugins).
