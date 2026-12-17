@@ -33,6 +33,12 @@ the held threads still waiting and any new ones; when nothing is waiting any mor
 
 The agent answers with the `review-relay` command line, whose exact path every message quotes.
 
+Agent tools: a connected agent whose session can carry plugin tools also gets `review_relay_list_comments`,
+`review_relay_reply`, `review_relay_add_comment`, `review_relay_resolve` and `review_relay_edit_comment`. They read
+and write the same review through the plugin's connection, so the agent needs no shell access and no permission
+rule for the binary. The messages name both ways of answering, since a session that opened before the connect keeps
+the command line until its next reopen.
+
 ## Setup
 
 The plugin looks for the `review-relay` binary in this order:

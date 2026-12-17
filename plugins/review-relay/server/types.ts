@@ -114,6 +114,12 @@ export interface AgentPort {
   withdraw(agentId: string, messageId: string): Promise<WithdrawResult>;
   /** Appends a plugin row (kind TIMELINE_KIND) to the agent's chat. */
   appendRow(agentId: string, level: "info" | "error", text: string): Promise<void>;
+  /**
+   * Reloads the agent's session so `agent.open.before` reruns (attaching the review_relay_* tools),
+   * but only when the agent is idle and has no background work: a reload interrupts a running turn
+   * and kills background shells. Returns whether it reloaded.
+   */
+  reloadIfIdle(agentId: string): Promise<boolean>;
 }
 
 /** Events and requests of one `review-relay attach` child (see watcher.ts). */
@@ -124,6 +130,11 @@ export interface WatcherPort {
   readonly lastError: string | null;
   /** Resolves on the first `attached`; rejects if the watcher goes offline first. */
   ready(): Promise<void>;
+  /**
+   * One request over attach: `{method, path, body?}` in, the parsed body out. GETs alone get one
+   * retry (watcher.ts).
+   */
+  request<T = unknown>(method: string, path: string, body?: unknown): Promise<T>;
   /** GET /v1/comments over attach. */
   fetchComments(): Promise<CommentsDoc>;
   /** Called on every `state` event (also after a re-attach). Returns an unsubscribe function. */

@@ -5,6 +5,7 @@ import { defaultExtensionsJsonPath, findBinary, runVersionDefault } from "./serv
 import { Connections } from "./server/connections.ts";
 import { type PaseoApi, paseoAgentPort } from "./server/paseo-ports.ts";
 import { resolveRoot } from "./server/root.ts";
+import { makeTools, toolsFor, type RequestFor } from "./server/tools.ts";
 import type { Clock } from "./server/types.ts";
 import { Viewers } from "./server/viewer.ts";
 import { startWatcher } from "./server/watcher.ts";
@@ -72,6 +73,11 @@ export default function contribute(server: PluginServerContext) {
     log,
   });
 
+  // The agent tools (0.2 plan, "2. Agent tools") act on the review through the watcher, one request
+  // per call, for the agent that is connected.
+  const requestFor: RequestFor = (agentId, method, path, body) => connections.requestFor(agentId, method, path, body);
+  const agentTools = makeTools(requestFor);
+
   /** Keeps the newest client and starts the lazy restore (the scan) once one is known. */
   const take = (context: PluginHandlerContext): Promise<void> => {
     paseo = context.paseo;
@@ -118,7 +124,8 @@ export default function contribute(server: PluginServerContext) {
   });
 
   // Every hook is added after a delay: one added while the plugin is still loading can be missed
-  // (plan F7). None of them is agent.open.before, so adding them reopens no agent.
+  // (plan F7). Adding an agent.open.before hook reruns it for every open agent, but a session whose
+  // tools don't change is left alone (0.2 tools spike), so the delay costs nothing here either.
   const hooks: (() => void)[] = [];
   const addHooks = () => {
     hooks.push(
@@ -135,6 +142,14 @@ export default function contribute(server: PluginServerContext) {
       server.addHook("workspace.archive.after", async ({ workspace }, context) => {
         await take(context);
         await connections.forgetWorkspace(workspace.id);
+      }),
+      // Attaches the review_relay_* tools to a connected agent's session. A metadata change such
+      // as connect does not rerun this hook, so connect reloads the session (connections.ts).
+      server.addHook("agent.open.before", async ({ request }, context) => {
+        void take(context);
+        const tools = toolsFor(request, agentTools);
+        if (tools.length === 0) return;
+        return { ...request, tools: [...request.tools, ...tools] };
       }),
     );
   };

@@ -196,6 +196,17 @@ export class Connections {
           lastError: null,
         });
         this.syncRetryInterval();
+        // A metadata change does not rerun agent.open.before, so the session is reloaded to attach
+        // the review_relay_* tools, after the connected state is stored and before the start message.
+        // Only an idle agent with no background work is reloaded: a reload interrupts a running turn
+        // and kills background shells.
+        try {
+          if (await this.deps.agents.reloadIfIdle(agentId)) {
+            this.deps.log(`reloaded ${agentId} so the review_relay_* tools attach before the start message`);
+          }
+        } catch (error) {
+          this.deps.log(`reloading ${agentId} after connect failed: ${errorText(error)}`);
+        }
         const delivered = await this.deliver(
           agentId,
           waitingThreads(doc).map((thread) => thread.key),
@@ -352,6 +363,24 @@ export class Connections {
         ...(held ? { held: true } : {}),
         ...(error ? { error } : {}),
       };
+    });
+  }
+
+  /**
+   * One request to the review the agent is connected to, for the agent tools (tools.ts). Awaits the
+   * scan, then runs on the root's chain so a call made while restore is still starting the watcher
+   * waits for it instead of being refused. Throws NotConnectedError unless the agent is the one
+   * connected to its root and the watcher exists.
+   */
+  async requestFor<T = unknown>(agentId: string, method: string, path: string, body?: unknown): Promise<T> {
+    await this.ensureRestored();
+    const agent = this.agents.get(agentId);
+    if (!agent) throw new NotConnectedError();
+    return this.chain(agent.root, async () => {
+      const entry = this.roots.get(agent.root);
+      const watcher = entry?.watcher;
+      if (!entry || entry.agentId !== agentId || !watcher) throw new NotConnectedError();
+      return watcher.request<T>(method, path, body);
     });
   }
 
@@ -935,5 +964,13 @@ class ConnectFailure extends Error {
   constructor(message: string, reported: boolean) {
     super(message);
     this.reported = reported;
+  }
+}
+
+/** requestFor's answer when the calling agent is not the one connected to a review's root. */
+export class NotConnectedError extends Error {
+  constructor(message = "Not connected to Review Relay") {
+    super(message);
+    this.name = "NotConnectedError";
   }
 }

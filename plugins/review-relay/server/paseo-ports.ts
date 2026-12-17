@@ -124,5 +124,17 @@ export function paseoAgentPort(getPaseo: () => PaseoApi): AgentPort {
         data: { level, text },
       });
     },
+    async reloadIfIdle(agentId) {
+      const handle = getPaseo().agents.ref(agentId);
+      const refreshed = await handle.refresh();
+      const agent = handle.current() ?? refreshed?.agent ?? null;
+      if (!agent || agent.archivedAt) return false;
+      // A reload interrupts a running turn and kills the agent's background shells (0.2 spike),
+      // so only an idle agent with none is reloaded.
+      if (agent.status !== "idle") return false;
+      if ((await handle.backgroundWork.list()).length > 0) return false;
+      await handle.reload();
+      return true;
+    },
   };
 }

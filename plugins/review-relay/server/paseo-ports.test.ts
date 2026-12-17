@@ -273,3 +273,84 @@ test("appendRow appends a plugin row of the plugin's kind", async () => {
   assert.deepEqual(item.data, { level: "error", text: "watcher offline" });
   assert.match(String(item.id), /^[0-9a-f-]{36}$/);
 });
+
+// ---------------------------------------------------------------------------------------------
+// reloadIfIdle
+
+interface FakeHandleOptions {
+  current?: Record<string, unknown> | null;
+  refreshResult?: unknown;
+  work?: unknown[];
+  reloadError?: Error;
+}
+
+function fakeHandle(options: FakeHandleOptions, counters: { reloads: number }) {
+  return {
+    refresh: async () => options.refreshResult ?? { agent: { id: "a1" } },
+    current: () => options.current ?? null,
+    backgroundWork: { list: async () => options.work ?? [] },
+    reload: async () => {
+      counters.reloads += 1;
+      if (options.reloadError) throw options.reloadError;
+      return { agent: { id: "a1" } };
+    },
+  };
+}
+
+function paseoWithHandle(handle: Record<string, unknown>): PaseoApi {
+  return fakePaseo({ pages: [], handles: { a1: handle } });
+}
+
+test("reloadIfIdle reloads an idle agent with no background work", async () => {
+  const counters = { reloads: 0 };
+  const paseo = paseoWithHandle(fakeHandle({ current: { id: "a1", status: "idle", archivedAt: null } }, counters));
+  assert.equal(await paseoAgentPort(() => paseo).reloadIfIdle("a1"), true);
+  assert.equal(counters.reloads, 1);
+});
+
+test("reloadIfIdle reads the snapshot from refresh when current is empty", async () => {
+  const counters = { reloads: 0 };
+  const paseo = paseoWithHandle(
+    fakeHandle({ current: null, refreshResult: { agent: { id: "a1", status: "idle", archivedAt: null } } }, counters),
+  );
+  assert.equal(await paseoAgentPort(() => paseo).reloadIfIdle("a1"), true);
+  assert.equal(counters.reloads, 1);
+});
+
+test("reloadIfIdle skips a running agent", async () => {
+  const counters = { reloads: 0 };
+  const paseo = paseoWithHandle(fakeHandle({ current: { id: "a1", status: "running", archivedAt: null } }, counters));
+  assert.equal(await paseoAgentPort(() => paseo).reloadIfIdle("a1"), false);
+  assert.equal(counters.reloads, 0);
+});
+
+test("reloadIfIdle skips an agent with background work", async () => {
+  const counters = { reloads: 0 };
+  const work = [{ id: "w1", kind: "shell", description: null, command: "sleep 600", startedAt: "now", canStop: true }];
+  const paseo = paseoWithHandle(fakeHandle({ current: { id: "a1", status: "idle", archivedAt: null }, work }, counters));
+  assert.equal(await paseoAgentPort(() => paseo).reloadIfIdle("a1"), false);
+  assert.equal(counters.reloads, 0);
+});
+
+test("reloadIfIdle skips a gone or archived agent", async () => {
+  const counters = { reloads: 0 };
+  assert.equal(
+    await paseoAgentPort(() => paseoWithHandle(fakeHandle({ refreshResult: null, current: null }, counters))).reloadIfIdle("a1"),
+    false,
+  );
+  assert.equal(
+    await paseoAgentPort(
+      () => paseoWithHandle(fakeHandle({ current: { id: "a1", status: "idle", archivedAt: "2026-01-01T00:00:00Z" } }, counters)),
+    ).reloadIfIdle("a1"),
+    false,
+  );
+  assert.equal(counters.reloads, 0);
+});
+
+test("a failed reload propagates so the caller can log it", async () => {
+  const counters = { reloads: 0 };
+  const paseo = paseoWithHandle(
+    fakeHandle({ current: { id: "a1", status: "idle", archivedAt: null }, reloadError: new Error("reload refused") }, counters),
+  );
+  await assert.rejects(paseoAgentPort(() => paseo).reloadIfIdle("a1"), /reload refused/);
+});

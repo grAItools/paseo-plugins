@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Connections } from "./connections.ts";
+import { Connections, NotConnectedError } from "./connections.ts";
 import { hashText } from "./decide.ts";
 import type {
   AgentSnapshot,
@@ -101,6 +101,10 @@ interface AgentRecord {
   failSends: number;
   stateAttempts: number;
   failStateAttempts: Set<number>;
+  /** Background work items `ref.backgroundWork.list()` answers, as the port sees them. */
+  backgroundWork: string[];
+  reloads: number;
+  reloadFailures: number;
 }
 
 class FakeAgents {
@@ -136,6 +140,9 @@ class FakeAgents {
       failSends: 0,
       stateAttempts: 0,
       failStateAttempts: new Set<number>(),
+      backgroundWork: [],
+      reloads: 0,
+      reloadFailures: 0,
     };
     this.records.set(id, record);
     return record;
@@ -204,6 +211,20 @@ class FakeAgents {
         if (record.snapshot.archived) record.archivedWrites += 1;
         record.rows.push({ level, text });
       },
+      reloadIfIdle: async (id) => {
+        const record = this.records.get(id);
+        if (!record) return false;
+        this.operations.push(`reloadIfIdle:${id}`);
+        if (record.reloadFailures > 0) {
+          record.reloadFailures -= 1;
+          throw new Error("reload failed");
+        }
+        if (record.snapshot.status !== "idle") return false;
+        if (record.backgroundWork.length > 0) return false;
+        record.reloads += 1;
+        this.operations.push(`reload:${id}`);
+        return true;
+      },
     };
   }
 
@@ -228,6 +249,10 @@ class FakeWatcher implements WatcherPort {
   hangReady = false;
   fetchGate: Promise<void> | null = null;
   readonly root: string;
+  /** Every generic request, in order. */
+  readonly requests: { method: string; path: string; body?: unknown }[] = [];
+  /** Test seam for answers other than GET /v1/comments. */
+  onRequest: ((method: string, path: string, body?: unknown) => unknown) | null = null;
   private readonly docs: Map<string, CommentsDoc>;
   private readonly listeners = new Set<() => void>();
 
@@ -242,6 +267,13 @@ class FakeWatcher implements WatcherPort {
       throw new Error("watcher ready failed");
     }
     if (this.hangReady) await new Promise<void>(() => undefined);
+  }
+
+  async request<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+    this.requests.push({ method, path, body });
+    if (this.onRequest) return this.onRequest(method, path, body) as T;
+    if (method === "GET" && path.startsWith("/v1/comments")) return this.docs.get(this.root)! as T;
+    throw new Error(`unexpected request ${method} ${path}`);
   }
 
   async fetchComments(): Promise<CommentsDoc> {
@@ -1293,4 +1325,126 @@ test("a failed disconnect says so", async (t) => {
   record.failStateAttempts.add(record.stateAttempts + 1);
   assert.equal((await c.disconnectCommand("a")).ok, false);
   assert.match(record.rows.at(-1)!.text, /^Disconnect failed: /);
+});
+
+// ---------------------------------------------------------------------------------------------
+// requestFor (the agent tools' way to the review)
+
+test("requestFor sends the request over the watcher of the agent's root and returns its body", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "overall", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const doc = await c.requestFor<CommentsDoc>("a", "GET", "/v1/comments");
+  assert.deepEqual(doc, { overall: "overall", comments: [comment("c1")] });
+  h.watchers[0]!.onRequest = () => ({ comment: comment("r1", { parentId: "c1", source: "agent" }) });
+  const written = await c.requestFor("a", "POST", "/v1/comments/c1/replies", { body: "done" });
+  assert.deepEqual(written, { comment: comment("r1", { parentId: "c1", source: "agent" }) });
+  assert.deepEqual(h.watchers[0]!.requests, [
+    { method: "GET", path: "/v1/comments", body: undefined },
+    { method: "POST", path: "/v1/comments/c1/replies", body: { body: "done" } },
+  ]);
+});
+
+test("requestFor refuses an agent that is not connected", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await assert.rejects(c.requestFor("a", "GET", "/v1/comments"), NotConnectedError);
+  await assert.rejects(c.requestFor("unknown", "GET", "/v1/comments"), NotConnectedError);
+  assert.equal(h.watchers.length, 0);
+});
+
+test("requestFor refuses after a disconnect and when the root's watcher is gone", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  assert.equal((await c.disconnect("a")).ok, true);
+  await assert.rejects(c.requestFor("a", "GET", "/v1/comments"), NotConnectedError);
+  // A stopped plugin has no watcher, but the in-memory maps still name the agent.
+  await c.stop();
+  await assert.rejects(c.requestFor("a", "GET", "/v1/comments"), NotConnectedError);
+  t.after(() => cleanup(h));
+});
+
+test("requestFor waits for a restore that is still running", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.state = storedState();
+  let release!: () => void;
+  h.agents.listGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const c = h.make();
+  t.after(() => cleanup(h));
+  let settled = false;
+  const pending = c.requestFor<CommentsDoc>("a", "GET", "/v1/comments").then((value) => {
+    settled = true;
+    return value;
+  });
+  await h.settle();
+  assert.equal(settled, false, "requestFor ran before the scan finished");
+  release();
+  const doc = await pending;
+  await h.settle();
+  assert.deepEqual(doc, h.docs.get(ROOT));
+  assert.deepEqual(h.watchers[0]!.requests.map((request) => [request.method, request.path]), [["GET", "/v1/comments"]]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// reload on connect
+
+test("connect reloads an idle agent after storing the state and before the start message", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  const record = h.agents.records.get("a")!;
+  assert.equal(record.reloads, 1);
+  const operations = h.agents.operations;
+  const stored = operations.indexOf("state:a:set");
+  const reloaded = operations.indexOf("reload:a");
+  const sent = operations.indexOf("send:a:m1");
+  assert.ok(stored !== -1 && reloaded > stored && sent !== -1 && reloaded < sent, operations.join(","));
+  assert.ok(h.logs.some((line) => line.includes("reloaded a so the review_relay_* tools attach")));
+});
+
+test("connect does not reload a busy agent", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.status = "running";
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  const record = h.agents.records.get("a")!;
+  assert.equal(record.reloads, 0);
+  assert.ok(h.agents.operations.includes("reloadIfIdle:a"));
+  assert.equal(h.agents.operations.includes("reload:a"), false);
+});
+
+test("connect does not reload an agent with background work", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.backgroundWork = ["shell: sleep 600"];
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  assert.equal(h.agents.records.get("a")!.reloads, 0);
+});
+
+test("a failed reload is logged and connect continues", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.reloadFailures = 1;
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  assert.equal(h.agents.records.get("a")!.sends.length, 1);
+  assert.ok(h.logs.some((line) => line.includes("reloading a after connect failed: reload failed")));
+});
+
+test("restore and notifications never reload the agent", async (t) => {
+  const h = new Harness();
+  h.agents.records.get("a")!.snapshot.state = storedState();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.ensureRestored();
+  await h.settle();
+  h.setDoc("", [comment("c1")]);
+  h.emit();
+  await h.clock.advance(30_000);
+  assert.equal(h.agents.records.get("a")!.reloads, 0);
+  assert.equal(h.agents.operations.some((operation) => operation.startsWith("reload")), false);
 });
