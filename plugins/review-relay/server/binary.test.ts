@@ -3,7 +3,13 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { defaultExtensionsJsonPath, findBinary, goPlatformDir, type FindBinaryOptions } from "./binary.ts";
+import {
+  defaultExtensionsJsonPath,
+  findBinary,
+  goPlatformDir,
+  parseVersion,
+  type FindBinaryOptions,
+} from "./binary.ts";
 
 async function withTempDir(fn: (dir: string) => Promise<void>) {
   const dir = await mkdtemp(path.join(tmpdir(), "review-relay-binary-"));
@@ -164,5 +170,39 @@ test("nothing found reports the places looked at and the configured setting", as
       assert.ok(result.error.includes(extensionsJsonPath), "mentions extensions.json");
       assert.ok(result.error.includes("PATH"), "mentions PATH");
     }
+  });
+});
+
+test("parseVersion finds x.y.z in each output style", () => {
+  assert.equal(parseVersion("0.12.0"), "0.12.0");
+  assert.equal(parseVersion("v0.12.0\n"), "0.12.0");
+  assert.equal(parseVersion("review-relay 0.11.0"), "0.11.0");
+  assert.equal(parseVersion("(devel)"), null);
+});
+
+test("an old first binary fails the lookup instead of falling through to PATH", async () => {
+  await withTempDir(async (dir) => {
+    const setting = path.join(dir, "old", "review-relay");
+    const onPath = path.join(dir, "path", "review-relay");
+    await writeFake(setting);
+    await writeFake(onPath);
+    const result = await findBinary(
+      baseOptions(dir, {
+        settingPath: setting,
+        envPath: path.dirname(onPath),
+        runVersion: async (candidate) => (candidate === setting ? "0.10.3" : "0.12.0"),
+      }),
+    );
+    assert.equal(result.ok, false);
+    assert.match(result.ok ? "" : result.error, /review-relay 0\.10\.3 at .* is too old: this plugin needs 0\.11\.0 or newer/);
+  });
+});
+
+test("a binary without a version number, such as a dev build, is accepted", async () => {
+  await withTempDir(async (dir) => {
+    const setting = path.join(dir, "dev", "review-relay");
+    await writeFake(setting);
+    const result = await findBinary(baseOptions(dir, { settingPath: setting, runVersion: async () => "(devel)" }));
+    assert.deepEqual(result, { ok: true, binary: { path: setting, version: "(devel)" } });
   });
 });

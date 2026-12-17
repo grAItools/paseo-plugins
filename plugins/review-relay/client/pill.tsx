@@ -68,7 +68,7 @@ function ReviewRelayPopover({ agentId, theme, close }: PluginComposerPillPopover
   };
   return (
     <ScrollView contentContainerStyle={{ gap: 10, padding: 16 }}>
-      <Text style={{ color: colors.foreground, fontSize: size, fontWeight: "600" as const }}>Review Relay</Text>
+      <Text style={{ color: colors.foreground, fontSize: size, fontWeight: "600" as const }}>grAItools Review Relay</Text>
       <Row theme={theme} label="Root" value={data?.root ?? null} />
       <Row theme={theme} label="Binary" value={data?.binary ?? null} />
       <Row theme={theme} label="Version" value={data?.version ?? null} />

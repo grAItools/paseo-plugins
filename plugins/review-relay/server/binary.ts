@@ -20,6 +20,17 @@ export interface FindBinaryOptions {
 
 const EXTENSION_ID = "statiolake.vscode-review-relay";
 
+/** The oldest Review Relay this plugin was tested with. */
+export const MIN_VERSION = "0.11.0";
+
+/**
+ * The first `x.y.z` in `version` output ("0.12.0", "v0.12.0", "review-relay 0.12.0"), or null for
+ * output without one, such as a development build.
+ */
+export function parseVersion(output: string): string | null {
+  return /(\d+)\.(\d+)\.(\d+)/.exec(output)?.[0] ?? null;
+}
+
 interface ExtensionEntry {
   identifier?: { id?: unknown };
   version?: unknown;
@@ -101,7 +112,8 @@ async function exists(file: string): Promise<boolean> {
 /**
  * In order: the setting; the newest `statiolake.vscode-review-relay` entry of extensions.json,
  * then `<location>/bin/<goPlatformDir>/review-relay[.exe]`; `review-relay` on PATH.
- * The first candidate that exists and answers `version` wins.
+ * The first candidate that exists and answers `version` wins, unless it is older than MIN_VERSION:
+ * then the lookup fails.
  */
 export async function findBinary(options: FindBinaryOptions): Promise<BinaryLookup> {
   const { settingPath, extensionsJsonPath, envPath, platform, arch, runVersion } = options;
@@ -113,14 +125,24 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
       failures.push(`${source}: ${candidate} does not exist`);
       return null;
     }
+    let version: string;
     try {
-      const version = await runVersion(candidate);
-      return { ok: true, binary: { path: candidate, version } };
+      version = await runVersion(candidate);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       failures.push(`${source}: ${candidate} failed to run "version": ${message}`);
       return null;
     }
+    // The first binary that runs is the one VS Code also uses, so an old one is an error rather than
+    // a reason to try the next candidate: that would mix versions.
+    const parsed = parseVersion(version);
+    if (parsed !== null && compareVersions(parsed, MIN_VERSION) < 0) {
+      return {
+        ok: false,
+        error: `review-relay ${parsed} at ${candidate} (${source}) is too old: this plugin needs ${MIN_VERSION} or newer. Update Review Relay, or point the binaryPath setting to a newer binary.`,
+      };
+    }
+    return { ok: true, binary: { path: candidate, version } };
   };
 
   const configured = settingPath.trim();

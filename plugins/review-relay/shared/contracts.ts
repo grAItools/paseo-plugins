@@ -54,6 +54,13 @@ export const sendNowRpc = defineRpc({
   output: z.object({ ok: z.boolean(), sent: z.number().int(), error: z.string().optional() }),
 });
 
+/** `/review-relay` with an argument it doesn't know: the server says so in the chat. */
+export const usageRpc = defineRpc({
+  name: "review.usage",
+  input: AgentInput.extend({ arg: z.string() }),
+  output: z.object({ ok: z.boolean() }),
+});
+
 /** Starts (or reuses) the review's web viewer and returns its URL, to open in a Paseo browser tab. */
 export const viewerRpc = defineRpc({
   name: "review.viewer",

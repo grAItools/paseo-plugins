@@ -33,6 +33,13 @@ export interface WatcherOptions {
   offlineRetryMs?: number;
   stopGraceMs?: number;
   retryDelayMs?: number;
+  /**
+   * Finds the binary again before each restart, so a Review Relay update (or the removal of the old
+   * version's folder) takes effect without reloading the plugin. Null or a failure keeps the old path.
+   */
+  resolveBinary?: () => Promise<string | null>;
+  /** Test seam: replaces the check that the root and the binary exist. Returns the problem, or null. */
+  checkPaths?: (root: string, binaryPath: string) => string | null;
 }
 
 export interface Watcher extends WatcherPort {
@@ -83,7 +90,8 @@ function unref(timer: NodeJS.Timeout): NodeJS.Timeout {
 }
 
 /** Starts `<binaryPath> attach --workspace <root>` and returns its port. */
-export function startWatcher(root: string, binaryPath: string, options: WatcherOptions): Watcher {
+export function startWatcher(root: string, initialBinaryPath: string, options: WatcherOptions): Watcher {
+  let binaryPath = initialBinaryPath;
   const spawn = options.spawn ?? defaultSpawn;
   const usesDefaultSpawn = options.spawn === undefined;
   const requestTimeoutMs = options.requestTimeoutMs ?? 15_000;
@@ -101,6 +109,7 @@ export function startWatcher(root: string, binaryPath: string, options: WatcherO
   let nextId = 1;
   let consecutiveFailures = 0;
   let restartTimer: NodeJS.Timeout | undefined;
+  let resolving = false;
   let stopTimer: NodeJS.Timeout | undefined;
   let stopPromise: Promise<void> | undefined;
   let resolveStopped: (() => void) | undefined;
@@ -199,6 +208,7 @@ export function startWatcher(root: string, binaryPath: string, options: WatcherO
   }
 
   function missingPathError(): string | null {
+    if (options.checkPaths) return options.checkPaths(root, binaryPath);
     if (!usesDefaultSpawn) return null;
     try {
       if (!statSync(root).isDirectory()) return `review root is not a directory: ${root}`;
@@ -216,7 +226,7 @@ export function startWatcher(root: string, binaryPath: string, options: WatcherO
   }
 
   function scheduleRestart(): void {
-    if (stopped || restartTimer !== undefined) return;
+    if (stopped || restartTimer !== undefined || resolving) return;
     const failedPermanently = consecutiveFailures >= 10;
     const delay = failedPermanently
       ? offlineRetryMs
@@ -225,7 +235,7 @@ export function startWatcher(root: string, binaryPath: string, options: WatcherO
     restartTimer = unref(
       setTimeout(() => {
         restartTimer = undefined;
-        if (!stopped) launch();
+        if (!stopped) relaunch();
       }, delay),
     );
   }
@@ -234,6 +244,12 @@ export function startWatcher(root: string, binaryPath: string, options: WatcherO
     lastError = message;
     consecutiveFailures += 1;
     scheduleRestart();
+  }
+
+  /** With resolveBinary a missing binary may come back under a new path, so keep retrying. */
+  function failMissing(message: string): void {
+    if (options.resolveBinary) recordFailure(message);
+    else failPermanently(message);
   }
 
   function failPermanently(message: string): void {
@@ -361,7 +377,8 @@ export function startWatcher(root: string, binaryPath: string, options: WatcherO
       failPermanently(reported.message);
       return;
     }
-    const missing = missingPathError();
+    // With resolveBinary, the restart looks for the binary again, and launch checks the paths.
+    const missing = options.resolveBinary ? null : missingPathError();
     if (missing !== null) {
       failPermanently(missing);
       return;
@@ -458,11 +475,34 @@ export function startWatcher(root: string, binaryPath: string, options: WatcherO
     stream.on("error", (error) => log(`pipe read failed: ${errorMessage(error)}`));
   }
 
+  function relaunch(): void {
+    const resolve = options.resolveBinary;
+    if (resolve === undefined) {
+      launch();
+      return;
+    }
+    resolving = true;
+    void resolve()
+      .then(
+        (found) => {
+          if (found !== null && found !== binaryPath) {
+            log(`using ${found} (was ${binaryPath})`);
+            binaryPath = found;
+          }
+        },
+        (error) => log(`finding the binary again failed: ${errorMessage(error)}`),
+      )
+      .then(() => {
+        resolving = false;
+        if (!stopped) launch();
+      });
+  }
+
   function launch(): void {
     if (stopped) return;
     const missing = missingPathError();
     if (missing !== null) {
-      failPermanently(missing);
+      failMissing(missing);
       return;
     }
 
@@ -476,7 +516,7 @@ export function startWatcher(root: string, binaryPath: string, options: WatcherO
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       const message = `could not start review-relay: ${errorMessage(error)}`;
-      if (code === "ENOENT" || code === "ENOTDIR") failPermanently(message);
+      if (code === "ENOENT" || code === "ENOTDIR") failMissing(message);
       else recordFailure(message);
       return;
     }

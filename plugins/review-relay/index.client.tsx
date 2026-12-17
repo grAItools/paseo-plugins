@@ -11,6 +11,7 @@ import {
   TIMELINE_KIND,
   TIMELINE_VERSION,
   TimelineRow,
+  usageRpc,
   viewerRpc,
 } from "./shared/contracts.ts";
 
@@ -27,7 +28,7 @@ export default function contribute(client: PluginClientContext) {
       argumentHint: "[off|send|view [files]]",
       context: "agent",
       onSubmit({ agent, workspace, rpc, openScreen, args }) {
-        // The server appends the result as a plugin row in the chat, so the command needs no UI.
+        // The server answers each of these with a plugin row in the chat, so the command needs no UI.
         const [arg = "", sub] = args.trim().split(/\s+/);
         const agentId = agent.id;
         if (arg === "") void rpc(connectRpc, { agentId }).catch(() => undefined);
@@ -43,7 +44,7 @@ export default function contribute(client: PluginClientContext) {
               error: error instanceof Error ? error.message : String(error),
             }))
             .then((outcome) => openScreen({ screenId: VIEWER_SCREEN_ID, params: { ...outcome, workspaceId: workspace.id } }));
-        }
+        } else void rpc(usageRpc, { agentId, arg: args.trim() }).catch(() => undefined);
       },
     }),
     client.addTimelineRenderer({
@@ -52,9 +53,9 @@ export default function contribute(client: PluginClientContext) {
       schema: TimelineRow,
       Component: TimelineRowComponent,
     }),
-    client.addComposerPillItem({ id: "review-relay", title: "Review Relay", Component: ReviewRelayPill }),
+    client.addComposerPillItem({ id: "review-relay", title: "grAItools Review Relay", Component: ReviewRelayPill }),
     client.addScreen({ id: VIEWER_SCREEN_ID, title: "Review Relay viewer", Component: ViewerScreen }),
-    client.addSettingsScreen({ id: "main", title: "Review Relay", icon: "MessageSquare", Component: SettingsScreen }),
+    client.addSettingsScreen({ id: "main", title: "grAItools Review Relay", icon: "MessageSquare", Component: SettingsScreen }),
   ];
   return () => {
     for (const cleanup of cleanups) cleanup();
