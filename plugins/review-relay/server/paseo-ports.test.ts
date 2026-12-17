@@ -227,8 +227,8 @@ test("queueList maps the daemon's items", async () => {
           list: async () => ({
             held: true,
             items: [
-              { id: "m1", state: "queued", text: "one" },
-              { id: "m2", state: "dispatching", text: "two" },
+              { id: "m1", state: "queued", text: "one", held: true },
+              { id: "m2", state: "dispatching", text: "two", held: false },
             ],
           }),
         },
@@ -236,7 +236,7 @@ test("queueList maps the daemon's items", async () => {
     },
   });
   assert.deepEqual(await paseoAgentPort(() => paseo).queueList("a1"), [
-    { id: "m1", state: "queued" },
+    { id: "m1", state: "queued", held: true },
     { id: "m2", state: "dispatching" },
   ]);
 });

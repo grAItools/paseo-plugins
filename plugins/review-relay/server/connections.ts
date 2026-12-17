@@ -15,6 +15,7 @@ import type {
   BinaryInfo,
   CommentsDoc,
   ConnectionsDeps,
+  PendingMessage,
   StoredState,
   WatcherPort,
 } from "./types.ts";
@@ -92,6 +93,13 @@ function cloneState(state: StoredState): StoredState {
 function withoutPending(state: StoredState): StoredState {
   const next = cloneState(state);
   delete next.pending;
+  return next;
+}
+
+/** `state` after its pending message was withdrawn and never replaced: its threads count as not sent. */
+function withoutMessage(state: StoredState, message: PendingMessage): StoredState {
+  const next = withoutPending(state);
+  for (const key of message.keys) delete next.notified[key];
   return next;
 }
 
@@ -332,6 +340,7 @@ export class Connections {
       const agentState = this.agents.get(agentId);
       const error = agentState?.lastError ?? watcher?.lastError ?? fetchError ?? undefined;
       const unanswered = mode === "auto" ? unansweredMinutes(waiting, current.notified, this.deps.clock.now()) : undefined;
+      const held = current.pending ? await this.isHeld(agentId, current.pending.messageId) : false;
       return {
         connected: true,
         root: agent.root,
@@ -340,9 +349,20 @@ export class Connections {
         ...(entry.binary ? { binary: entry.binary.path, version: entry.binary.version } : {}),
         mode,
         ...(unanswered !== undefined ? { unansweredMinutes: unanswered } : {}),
+        ...(held ? { held: true } : {}),
         ...(error ? { error } : {}),
       };
     });
+  }
+
+  /** The plugin's message is queued and held, after the user stopped the agent's turn. */
+  private async isHeld(agentId: string, messageId: string): Promise<boolean> {
+    try {
+      return (await this.deps.agents.queueList(agentId)).some((item) => item.id === messageId && item.held === true);
+    } catch (error) {
+      this.deps.log(`reading the queue of ${agentId} failed: ${errorText(error)}`);
+      return false;
+    }
   }
 
   /** agent.archive.after: forget the agent without writing to it. */
@@ -682,8 +702,15 @@ export class Connections {
       const keys = sendAll ? next.waiting.map((thread) => thread.key) : next.fresh.map((thread) => thread.key);
       const shouldSend = keys.length > 0 || next.overallChanged;
       if (!shouldSend) {
-        if (!sameNotified(stored.notified, next.pruned) || stored.overallHash !== next.nextOverallHash) {
-          await this.deps.agents.setState(agentId, { ...stored, notified: next.pruned, overallHash: next.nextOverallHash });
+        let state = stored;
+        // Send now with nothing waiting: a message held after Stop is out of date, so drop it rather
+        // than leave it to go out with the user's next prompt. The timers leave it alone.
+        if (sendAll && stored.pending && (await this.isHeld(agentId, stored.pending.messageId))) {
+          const withdrawn = await this.deps.agents.withdraw(agentId, stored.pending.messageId);
+          if (withdrawn.withdrawn) state = withoutPending(stored);
+        }
+        if (state !== stored || !sameNotified(stored.notified, next.pruned) || stored.overallHash !== next.nextOverallHash) {
+          await this.deps.agents.setState(agentId, { ...state, notified: next.pruned, overallHash: next.nextOverallHash });
         }
         agent.dueForRetry = false;
         agent.failing = false;
@@ -732,7 +759,11 @@ export class Connections {
       entry.binary = found.binary;
       const queue = await this.deps.agents.queueList(agentId);
       const oldPending = previous.pending;
-      const merge = oldPending && queue.some((item) => item.id === oldPending.messageId) ? oldPending : undefined;
+      const oldItem = oldPending ? queue.find((item) => item.id === oldPending.messageId) : undefined;
+      const merge = oldItem ? oldPending : undefined;
+      // After a Stop, Paseo holds the queue. The next send releases it and the held message goes
+      // first, so it must be withdrawn before the replacement is sent, not after.
+      const withdrawFirst = Boolean(merge && oldItem?.held);
       const waiting = waitingThreads(doc);
       const waitingKeys = new Set(waiting.map((thread) => thread.key));
       const carried = merge ? merge.keys.filter((key) => waitingKeys.has(key) && !keys.includes(key)) : [];
@@ -772,6 +803,9 @@ export class Connections {
             overallChanged: allOverall,
           });
       await this.deps.agents.setState(agentId, next);
+      // `next` names the held message as superseded: if this stops between the withdrawal and the
+      // send, the next restore finds neither queued and sends their threads again.
+      if (withdrawFirst) await this.deps.agents.withdraw(agentId, merge!.messageId);
       try {
         try {
           await this.deps.agents.send(agentId, text, messageId);
@@ -780,7 +814,7 @@ export class Connections {
         }
       } catch (error) {
         try {
-          await this.deps.agents.setState(agentId, previous);
+          await this.deps.agents.setState(agentId, withdrawFirst ? withoutMessage(previous, merge!) : previous);
         } catch (rollbackError) {
           this.deps.log(`send rollback failed for ${agentId}: ${errorText(rollbackError)}`);
         }
@@ -791,7 +825,7 @@ export class Connections {
       agent.lastError = null;
       if (merge) {
         try {
-          await this.deps.agents.withdraw(agentId, merge.messageId);
+          if (!withdrawFirst) await this.deps.agents.withdraw(agentId, merge.messageId);
           const pending = { ...next.pending! };
           delete pending.supersedes;
           await this.deps.agents.setState(agentId, { ...next, pending });

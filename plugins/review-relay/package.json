@@ -1,7 +1,7 @@
 {
   "name": "paseo-review-relay",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
@@ -17,7 +17,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"server/*.test.ts\""
+    "test": "node --test \"server/*.test.ts\" \"client/*.test.ts\""
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.21.3",

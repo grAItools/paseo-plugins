@@ -1,4 +1,5 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { parseCommand } from "./client/command.ts";
 import { ReviewRelayPill } from "./client/pill.tsx";
 import { SettingsScreen } from "./client/settings-screen.tsx";
 import { TimelineRowComponent } from "./client/timeline-row.tsx";
@@ -29,14 +30,13 @@ export default function contribute(client: PluginClientContext) {
       context: "agent",
       onSubmit({ agent, workspace, rpc, openScreen, args }) {
         // The server answers each of these with a plugin row in the chat, so the command needs no UI.
-        const [arg = "", sub] = args.trim().split(/\s+/);
+        const command = parseCommand(args);
         const agentId = agent.id;
-        if (arg === "") void rpc(connectRpc, { agentId }).catch(() => undefined);
-        else if (arg === "off") void rpc(disconnectRpc, { agentId }).catch(() => undefined);
-        else if (arg === "send") void rpc(sendNowRpc, { agentId }).catch(() => undefined);
-        else if (arg === "view") {
-          const kind = sub === "files" ? "files" : "branch";
-          void rpc(viewerRpc, { agentId, kind })
+        if (command.kind === "connect") void rpc(connectRpc, { agentId }).catch(() => undefined);
+        else if (command.kind === "disconnect") void rpc(disconnectRpc, { agentId }).catch(() => undefined);
+        else if (command.kind === "send") void rpc(sendNowRpc, { agentId }).catch(() => undefined);
+        else if (command.kind === "view") {
+          void rpc(viewerRpc, { agentId, kind: command.view })
             .then((result): Record<string, string> =>
               result.ok && result.url ? { url: result.url } : { error: result.error ?? "unknown error" },
             )
@@ -44,7 +44,7 @@ export default function contribute(client: PluginClientContext) {
               error: error instanceof Error ? error.message : String(error),
             }))
             .then((outcome) => openScreen({ screenId: VIEWER_SCREEN_ID, params: { ...outcome, workspaceId: workspace.id } }));
-        } else void rpc(usageRpc, { agentId, arg: args.trim() }).catch(() => undefined);
+        } else void rpc(usageRpc, { agentId, arg: command.arg }).catch(() => undefined);
       },
     }),
     client.addTimelineRenderer({

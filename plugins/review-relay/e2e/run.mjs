@@ -271,6 +271,43 @@ async function main() {
   check("2 one merged message delivered", delivered.length === 1 && delivered[0].text.includes("merge one") && delivered[0].text.includes("merge two"),
     `${delivered.length} delivered`);
 
+  // Stop during a turn: Paseo holds the queue until the next message. The plugin's timers must leave
+  // the held message alone; a new comment or Send now delivers it, once.
+  const holdA = async (body, line) => {
+    await c.setAgentMode(a, "default");
+    await c.sendAgentMessage(a, `Run the shell command \`touch e2e-held-${line}\`, then reply "done". ${ONE_LINE}`);
+    await until("A at a permission prompt", async () => ((await c.fetchAgent(a))?.agent?.pendingPermissions?.length ?? 0) > 0, 60_000, 1000);
+    await comment(repo, body, line);
+    await until("held body queued", async () => ((await c.listAgentQueue(a))?.items ?? []).length === 1, 60_000);
+    await c.cancelAgent(a);
+    await until("queue held", async () => (await c.listAgentQueue(a))?.held === true, 30_000, 500);
+    await c.setAgentMode(a, MODEL.modeId);
+  };
+  const deliveredWith = async (since, text) => (await notifications(a)).slice(since).filter((m) => m.text.includes(text));
+  before = (await notifications(a)).length;
+  await holdA("held one", 6);
+  await sleep((QUIET + 6) * 1000);
+  const heldStatus = await rpc("review.status", { agentId: a });
+  check("2 after Stop the message stays held, and the status says so",
+    (await notifications(a)).length === before && heldStatus.held === true && (await c.listAgentQueue(a))?.held === true,
+    `held ${heldStatus.held}, ${(await notifications(a)).length - before} delivered`);
+  await comment(repo, "held two", 7);
+  await until("held message released", async () => (await deliveredWith(before, "held two")).length > 0, 60_000).catch(() => null);
+  await idle(a);
+  await sleep(3000);
+  const afterComment = await deliveredWith(before, "held one");
+  check("2 a new comment after Stop delivers the held thread once, with the new one",
+    afterComment.length === 1 && afterComment[0].text.includes("held two"), `${afterComment.length} message(s) with the held thread`);
+  before = (await notifications(a)).length;
+  await holdA("held three", 8);
+  await rpc("review.send-now", { agentId: a });
+  await until("held message sent", async () => (await deliveredWith(before, "held three")).length > 0, 60_000).catch(() => null);
+  await idle(a);
+  await sleep(3000);
+  const afterSendNow = await deliveredWith(before, "held three");
+  check("2 Send now after Stop delivers the held thread once", afterSendNow.length === 1, `${afterSendNow.length} message(s) with it`);
+  check("2 nothing is held after it", (await rpc("review.status", { agentId: a })).held !== true);
+
   // "Send now" inside the quiet time.
   before = (await notifications(a)).length;
   const postedNow = await comment(repo, "send now", 4);

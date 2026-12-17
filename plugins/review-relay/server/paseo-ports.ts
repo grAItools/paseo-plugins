@@ -109,7 +109,7 @@ export function paseoAgentPort(getPaseo: () => PaseoApi): AgentPort {
     },
     async queueList(agentId): Promise<QueueItemInfo[]> {
       const result = await getPaseo().agents.ref(agentId).queue.list();
-      return result.items.map((item) => ({ id: item.id, state: item.state }));
+      return result.items.map((item) => ({ id: item.id, state: item.state, ...(item.held ? { held: true } : {}) }));
     },
     async withdraw(agentId, messageId): Promise<WithdrawResult> {
       const result = await getPaseo().agents.ref(agentId).queue.withdraw(messageId);
