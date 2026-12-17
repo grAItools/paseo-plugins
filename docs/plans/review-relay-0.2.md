@@ -147,7 +147,7 @@ Rules for every tool:
 - **A. Connected agents only (recommended).**
   - The hook attaches the tools when `request.metadata.reviewRelay.connected` and `capabilities.tools` hold, and records that it did.
   - Unconnected agents get nothing, so they are left as they are: no reopen when the plugin loads, and no tools cluttering every agent's context.
-  - **On `/review-relay`:** the plugin writes the metadata. If the agent is idle, it calls `reload()`, which has nothing to interrupt and makes the hook see the metadata. Then it sends the start message.
+  - **On `/review-relay`:** the plugin writes the metadata, then calls `reload()` only if the agent is idle and `backgroundWork.list()` is empty. Then it sends the start message. A reload keeps the conversation but kills the agent's background shells (spike 1 below), so an agent running a dev server or similar is not reloaded. Its tools come at the next natural reopen, and the messages name the command line meanwhile.
   - **During a turn:** connecting during a turn is rare. The start message then uses the CLI, as today, and the tools come at the next plugin reload or daemon restart.
   - **On `off`:** the tools go at the next reopen, and calls are refused meanwhile.
 - **B. Every interactive top-level agent.** The tools are refused at call time when the agent isn't connected. This needs no reload on connect, but it reopens every agent once whenever the plugin loads or reloads. It also adds five tool schemas to every agent you run.
@@ -235,6 +235,28 @@ Spikes come first. Each runs on the throwaway test daemon, never the live one: a
    - read `/v1/events`;
    - measure the largest `/v1/view` answer against the 4 MB message limit.
 3. **Pane spike, rendering half.** This needs the real app. First check whether the app can add the test daemon as a host. If it can't, ask the user before installing anything on the live daemon: a separate plugin id with no hooks, with 0.1.2 left alone. The phone check needs the user.
+
+## Spike results (2026-12-17)
+
+**Tools spike** (scratchpad `spike/spike-tools.mjs`, `spike-bg.mjs`). Throwaway daemon with Paseo tools on and every built-in group off. Three Claude Haiku agents.
+- **Delivery.** The hook got `capabilities.tools: true` for every Claude session. A connected agent saw the tool as `mcp__paseo__rr_spike_echo`, loaded on demand through Claude's tool search, and called it.
+- **Permission.** None was asked, even in `default` mode.
+- **Reload on connect.** `ref.reload()` of an idle agent took 0.6 s, and the agent still remembered its conversation. **It killed the agent's background shell** (`sleep 600`).
+  - `listAgentBackgroundWork` (the plugin's `ref.backgroundWork.list()`) lists such a shell as `{kind:"shell", command, canStop}`, so the plugin can tell beforehand.
+- **Plugin reload.** The hook reran with `reason:"refresh"` for every open agent. The unconnected agent was not reopened, since its tools didn't change. The connected agent kept its tool.
+- **Late registration.** Registering the hook 2 s after start, as the plugin does, made no difference.
+- **Not tested.** OpenCode, which has no login inside the test home.
+- **Verdict:** option A holds, with the reload rule above.
+
+**Pane spike, headless half** (scratchpad `spike/spike-pane.mjs`). A `review-relay --no-window` viewer in an isolated repository, reached from Node.
+- **The page.** `/` names four files: `icon.svg`, `style.css`, `highlight/highlight.min.js` and `app.js`. Together they are 219 KB.
+- **The API.** `/v1/session` has no version field.
+- **Writes.** Add, reply, edit, resolve, the overall comment and delete all succeed from Node. A request with an `Origin` header is refused with 403, so the bridge must never send one.
+- **Events.** `/v1/events` gives one `state` event per change.
+- **Branch view.** `--branch` found the base from `origin`'s default branch and listed committed and uncommitted changes.
+- **Size.** `/v1/view` of a new 20,000-line file is 2.1 MB, about half of `HtmlFrame`'s 4 MB per message. The bridge splits larger answers into chunks.
+
+**Pane spike, rendering half.** Not done: it needs the real app.
 
 Releases:
 - **0.2.0:** the binary download, the agent tools, and the `body.error` fix. Both features are server-side and testable end to end.
