@@ -456,7 +456,7 @@ async function main() {
 
   // Step 3: archived agent. The comment goes in first, inside the quiet time: once A is archived the
   // plugin stops its `review-relay attach`, which ends the review when no front-end (VS Code, in real
-  // use) holds it, so a comment posted after the archive races the review's shutdown.
+  // use) holds it, so a comment posted after the archive most likely races the review's shutdown.
   const archivedRowsBefore = count(await timeline(a), "Review Relay");
   before = (await notifications(a)).length;
   await comment(repo, "just before the archive", 6);

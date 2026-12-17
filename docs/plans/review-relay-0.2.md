@@ -325,7 +325,9 @@ Built by two delegated agents in worktrees, each diff reviewed against this plan
 
 **Error text fix.** The watcher reads `body.error` from the server's error answers, falling back to `message`.
 
-**Test results, 2026-12-18:** typecheck clean; 185 unit tests, 184 pass and 1 skipped (the opt-in real-binary test); end-to-end 39 of 39 in about 4.5 minutes, nothing left running. Two earlier end-to-end runs failed: one on the GNU tar reader above, one on a race in the test's archive step, now fixed (see [review-relay-e2e.md](review-relay-e2e.md), step 3).
+**The other five archives:** the installer, with a stub version run, verified and extracted the real 0.12.0 archives of linux-arm64, darwin-amd64, darwin-arm64, windows-amd64 and windows-arm64 (the last two as `review-relay.exe`). Only linux-amd64 was run.
+
+**Test results, 2026-12-18:** typecheck clean; 185 unit tests, 184 pass and 1 skipped (the opt-in real-binary test); end-to-end 39 of 39 in about 4.5 minutes, nothing left running. Two earlier end-to-end runs failed: one on the GNU tar reader above, one in the test's archive step, most likely a race, now avoided (see [review-relay-e2e.md](review-relay-e2e.md), step 3).
 
 **End-to-end checks added** (see [review-relay-e2e.md](review-relay-e2e.md)): the start message names the tools; a reply through `review_relay_reply` lands as the agent's, with no shell call and no notification for the answered thread; a download with a wrong checksum installs nothing; the real pinned release installs into the test home and runs.
 
