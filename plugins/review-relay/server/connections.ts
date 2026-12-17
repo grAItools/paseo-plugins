@@ -65,8 +65,14 @@ interface DecisionResult {
   sent: number;
   error?: string;
   forgotten?: boolean;
+  /** A delivery failure already wrote its timeline row. */
+  reported?: boolean;
+  /** Nothing was waiting, so nothing was sent. */
+  nothing?: boolean;
 }
 
+const NOT_CONNECTED = "Not connected to Review Relay. Run /review-relay to connect this agent.";
+const USAGE = "Use /review-relay to connect, or add off, send, view or view files.";
 const RETRY_INTERVAL_MS = 60_000;
 const WATCHER_READY_MS = 30_000;
 const STATUS_CACHE_MS = 5_000;
@@ -258,12 +264,40 @@ export class Connections {
     });
   }
 
-  /** Delivers every waiting thread now, skipping the quiet timer. */
+  /**
+   * `/review-relay off` and the pill's Disconnect: like `disconnect`, but says so in the chat when
+   * the agent wasn't connected, since the command has no other way to answer.
+   */
+  async disconnectCommand(agentId: string): Promise<{ ok: boolean; error?: string }> {
+    await this.ensureRestored();
+    if (!this.agents.has(agentId)) {
+      await this.appendIfLive(agentId, "info", NOT_CONNECTED);
+      return { ok: true };
+    }
+    const result = await this.disconnect(agentId);
+    if (!result.ok && result.error) await this.appendIfLive(agentId, "error", `Disconnect failed: ${result.error}`);
+    return result;
+  }
+
+  /** `/review-relay` with an unknown argument. */
+  async usage(agentId: string, arg: string): Promise<{ ok: boolean }> {
+    await this.appendIfLive(agentId, "error", `Unknown argument "${arg}". ${USAGE}`);
+    return { ok: true };
+  }
+
+  /** Delivers every waiting thread now, skipping the quiet timer. Says the outcome in the chat. */
   async sendNow(agentId: string): Promise<{ ok: boolean; sent: number; error?: string }> {
     await this.ensureRestored();
     const agent = this.agents.get(agentId);
-    if (!agent) return { ok: false, sent: 0, error: "Agent is not connected" };
+    if (!agent) {
+      await this.appendIfLive(agentId, "error", NOT_CONNECTED);
+      return { ok: false, sent: 0, error: "Agent is not connected" };
+    }
     const result = await this.chain(agent.root, () => this.runDecision(agentId, true));
+    if (result.nothing) await this.appendIfLive(agentId, "info", "Nothing waiting to send");
+    else if (!result.ok && !result.reported && !result.forgotten && result.error) {
+      await this.appendIfLive(agentId, "error", `Send failed: ${result.error}`);
+    }
     return { ok: result.ok, sent: result.sent, ...(result.error ? { error: result.error } : {}) };
   }
 
@@ -654,11 +688,17 @@ export class Connections {
         agent.dueForRetry = false;
         agent.failing = false;
         agent.lastError = null;
-        return { ok: true, sent: 0 };
+        return { ok: true, sent: 0, nothing: true };
       }
       const delivered = await this.deliver(agentId, keys, next.overallChanged, "notification", doc, next.pruned);
       if (delivered.ok) agent.dueForRetry = false;
-      return { ok: delivered.ok, sent: delivered.ok ? keys.length : 0, error: delivered.error, forgotten: delivered.forgotten };
+      return {
+        ok: delivered.ok,
+        sent: delivered.ok ? keys.length : 0,
+        error: delivered.error,
+        forgotten: delivered.forgotten,
+        reported: delivered.reported,
+      };
     } catch (error) {
       agent.dueForRetry = true;
       agent.lastError = errorText(error);
@@ -771,10 +811,11 @@ export class Connections {
     agent.dueForRetry = true;
     agent.lastError = message;
     this.deps.log(`send to ${agentId} failed: ${message}`);
-    if (!agent.failing) {
-      agent.failing = true;
-      await this.append(agentId, "error", message);
-    }
+    // One row per run of failures from the timers; `reported` says whether this call wrote it, so a
+    // command can still answer the user during that run.
+    if (agent.failing) return { ok: false, reported: false, forgotten: false, error: message };
+    agent.failing = true;
+    await this.append(agentId, "error", message);
     return { ok: false, reported: true, forgotten: false, error: message };
   }
 
@@ -831,6 +872,18 @@ export class Connections {
   private async connectError(agentId: string, message: string): Promise<ConnectResult> {
     await this.append(agentId, "error", message);
     return { ok: false, error: message };
+  }
+
+  /** `append` for an agent this class may not know: never writes to an archived one. */
+  private async appendIfLive(agentId: string, level: "info" | "error", text: string): Promise<void> {
+    let snapshot: AgentSnapshot | null;
+    try {
+      snapshot = await this.deps.agents.refresh(agentId);
+    } catch (error) {
+      this.deps.log(`checking ${agentId} before a timeline row failed: ${errorText(error)}`);
+      return;
+    }
+    if (snapshot && !snapshot.archived) await this.append(agentId, level, text);
   }
 
   private async append(agentId: string, level: "info" | "error", text: string): Promise<void> {

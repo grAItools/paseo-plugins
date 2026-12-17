@@ -1073,3 +1073,82 @@ test("status of an unconnected agent performs no further agent or watcher I/O", 
   assert.equal(h.agents.refreshCalls, 0);
   assert.equal(h.watchers.reduce((count, watcher) => count + watcher.fetchCalls, 0), 0);
 });
+
+test("send and off on an agent that isn't connected say so in the chat", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  assert.equal((await c.sendNow("a")).ok, false);
+  assert.equal((await c.disconnectCommand("a")).ok, true);
+  assert.deepEqual(record.rows.map((row) => row.level), ["error", "info"]);
+  assert.match(record.rows[0].text, /Run \/review-relay/);
+  assert.equal(record.stateWrites, 0);
+});
+
+test("the chat feedback never writes to an archived agent", async (t) => {
+  const h = new Harness();
+  h.agents.add("z", { archived: true });
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.sendNow("z");
+  await c.disconnectCommand("z");
+  await c.usage("z", "bogus");
+  assert.equal(h.agents.records.get("z")!.archivedWrites, 0);
+});
+
+test("send with nothing waiting says so; a failed decision says why", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.setDoc("", [comment("c1"), comment("r1", { parentId: "c1", source: "agent" })]);
+  const before = record.rows.length;
+  assert.deepEqual(await c.sendNow("a"), { ok: true, sent: 0 });
+  assert.deepEqual(record.rows.slice(before), [{ level: "info", text: "Nothing waiting to send" }]);
+  h.watchers[0].failFetches = 10;
+  h.setDoc("", [comment("c1"), comment("r1", { parentId: "c1", source: "agent" }), comment("c2")]);
+  assert.equal((await c.sendNow("a")).ok, false);
+  const last = record.rows.at(-1)!;
+  assert.equal(last.level, "error");
+  assert.match(last.text, /^Send failed: /);
+});
+
+test("off on a connected agent disconnects it as before", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  assert.deepEqual(await c.disconnectCommand("a"), { ok: true });
+  assert.equal(h.agents.records.get("a")!.snapshot.state, null);
+  assert.equal(h.agents.records.get("a")!.rows.at(-1)!.text, "Disconnected from Review Relay");
+});
+
+test("an unknown argument gets the usage line", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.usage("a", "sned");
+  const rows = h.agents.records.get("a")!.rows;
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].text, /^Unknown argument "sned"\. Use \/review-relay/);
+});
+
+test("a second send during a run of failures still answers", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  record.failSends = 4;
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  assert.equal((await c.sendNow("a")).ok, false);
+  assert.equal((await c.sendNow("a")).ok, false);
+  const errors = record.rows.filter((row) => row.level === "error");
+  assert.equal(errors.length, 2);
+  assert.match(errors[1].text, /^Send failed: /);
+});
+
+test("a failed disconnect says so", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  record.failStateAttempts.add(record.stateAttempts + 1);
+  assert.equal((await c.disconnectCommand("a")).ok, false);
+  assert.match(record.rows.at(-1)!.text, /^Disconnect failed: /);
+});

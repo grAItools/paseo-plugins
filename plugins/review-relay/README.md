@@ -3,7 +3,7 @@
 A [Paseo](https://paseo.sh) plugin that connects an agent to a [Review Relay](https://github.com/statiolake/review-relay)
 review. You write comment threads in the middle of the code, in VS Code or in the Review Relay viewer; the agent is
 told about them, answers in the same threads, and you see the answers in place. Requires Paseo 0.21.3 or later and
-Review Relay 0.11.0.
+Review Relay 0.11.0 or later.
 
 ## Use
 
@@ -15,7 +15,10 @@ Review Relay 0.11.0.
   the desktop app.
 - A pill above the composer shows `Review · N waiting`, `Review · offline`, or `Review · no answer for N min`. Its
   popover shows the root, the binary and its version, the daemon's `TMPDIR`, and has "Send now" and "Disconnect".
-- Short rows in the agent's chat confirm connecting, disconnecting and errors.
+- Short rows in the agent's chat answer each command: connected, disconnected, nothing waiting, not connected, an
+  unknown argument, and errors.
+- Archiving an agent disconnects it. The plugin forgets it and writes nothing to it; its waiting threads stay in the
+  review and go to the next agent you connect.
 
 A thread waits for an answer when it is not resolved and its last comment is from a human. After a change to the
 comments, the plugin waits until there have been none for 30 seconds (at most 2 minutes from the first), then queues
@@ -33,6 +36,10 @@ The plugin looks for the `review-relay` binary in this order:
 2. the Review Relay VS Code extension installed by paseo-vscode (`statiolake.vscode-review-relay`), whose binary is
    under `bin/<os>-<arch>/`;
 3. `review-relay` on the daemon's `PATH`.
+
+The first of these that runs is used. If it is older than 0.11.0, the plugin refuses it rather than try the next one,
+which would mix versions. Each time `review-relay attach` restarts, the plugin looks for the binary again, so a
+running attach keeps its binary until it exits: after updating Review Relay, reload the plugin to switch at once.
 
 It downloads nothing. Agents need permission to run that binary: an agent that asks for each command stops at a
 permission prompt, and the queued message waits behind it. Allow the binary in the agent's permission rules.

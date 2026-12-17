@@ -290,3 +290,113 @@ test("a request waiting for attach times out instead of waiting forever", async 
   first.response(first.requests[0]!.id, 200, { ok: true });
   assert.deepEqual(await pending, { ok: true });
 });
+
+function setupResolving(
+  t: TestContext,
+  resolveBinary: () => Promise<string | null>,
+  missing: Set<string> = new Set(),
+) {
+  const children: FakeChild[] = [];
+  const commands: string[] = [];
+  const watcher = startWatcher("/virtual/root", "/virtual/old/review-relay", {
+    log: () => undefined,
+    requestTimeoutMs: 100,
+    backoffMs: [5],
+    offlineRetryMs: 5,
+    stopGraceMs: 10,
+    resolveBinary,
+    checkPaths: (_root, binaryPath) => (missing.has(binaryPath) ? `review-relay binary is missing: ${binaryPath}` : null),
+    spawn: (command) => {
+      commands.push(command);
+      const child = new FakeChild();
+      children.push(child);
+      return child;
+    },
+  });
+  t.after(async () => {
+    await watcher.stop();
+  });
+  return { watcher, children, commands };
+}
+
+test("a restart finds the binary again and uses the new path", async (t) => {
+  let calls = 0;
+  const { watcher, children, commands } = setupResolving(t, async () => {
+    calls += 1;
+    return "/virtual/new/review-relay";
+  });
+  assert.equal(calls, 0, "the first launch uses the path it was given");
+  children[0]!.attached();
+  await watcher.ready();
+  children[0]!.exit(1);
+  await waitFor(() => children.length === 2, "watcher did not restart");
+  assert.deepEqual(commands, ["/virtual/old/review-relay", "/virtual/new/review-relay"]);
+  assert.equal(calls, 1);
+  children[1]!.attached();
+  await waitFor(() => watcher.status === "online", "watcher did not come online");
+});
+
+test("a failed or empty lookup keeps the old path", async (t) => {
+  const answers: (() => Promise<string | null>)[] = [async () => null, async () => Promise.reject(new Error("boom"))];
+  const { children, commands } = setupResolving(t, () => answers.shift()!());
+  children[0]!.exit(1);
+  await waitFor(() => children.length === 2, "first restart missing");
+  children[1]!.exit(1);
+  await waitFor(() => children.length === 3, "second restart missing");
+  assert.deepEqual(new Set(commands), new Set(["/virtual/old/review-relay"]));
+});
+
+test("stop while the binary is being looked up starts nothing", async (t) => {
+  let release: (value: string | null) => void = () => undefined;
+  const { watcher, children } = setupResolving(t, () => new Promise((resolve) => (release = resolve)));
+  children[0]!.exit(1);
+  await delay(20);
+  await watcher.stop();
+  release("/virtual/new/review-relay");
+  await delay(20);
+  assert.equal(children.length, 1);
+});
+
+test("a removed binary does not leave the watcher offline: the restart finds the new one", async (t) => {
+  const missing = new Set<string>();
+  let found: string | null = null;
+  const { watcher, children, commands } = setupResolving(t, async () => found, missing);
+  children[0]!.attached();
+  await watcher.ready();
+  // The old version's folder is removed while attach runs, then attach exits.
+  missing.add("/virtual/old/review-relay");
+  children[0]!.exit(1);
+  await delay(30);
+  assert.equal(children.length, 1, "nothing to start while no binary is found");
+  assert.notEqual(watcher.status, "online");
+  found = "/virtual/new/review-relay";
+  await waitFor(() => children.length === 2, "watcher did not restart on the new binary");
+  assert.deepEqual(commands, ["/virtual/old/review-relay", "/virtual/new/review-relay"]);
+  children[1]!.attached();
+  await waitFor(() => watcher.status === "online", "watcher did not come online");
+});
+
+test("without resolveBinary a missing binary still fails permanently", async (t) => {
+  const missing = new Set<string>();
+  const children: FakeChild[] = [];
+  const watcher = startWatcher("/virtual/root", "/virtual/old/review-relay", {
+    log: () => undefined,
+    backoffMs: [5],
+    offlineRetryMs: 5,
+    stopGraceMs: 10,
+    checkPaths: (_root, binaryPath) => (missing.has(binaryPath) ? "missing" : null),
+    spawn: () => {
+      const child = new FakeChild();
+      children.push(child);
+      return child;
+    },
+  });
+  t.after(async () => {
+    await watcher.stop();
+  });
+  missing.add("/virtual/old/review-relay");
+  children[0]!.exit(1);
+  await delay(30);
+  assert.equal(watcher.status, "offline");
+  assert.equal(children.length, 1);
+});

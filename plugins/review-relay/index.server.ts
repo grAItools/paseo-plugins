@@ -16,6 +16,7 @@ import {
   sendNowRpc,
   settingsDefinition,
   statusRpc,
+  usageRpc,
   viewerRpc,
 } from "./shared/contracts.ts";
 
@@ -55,7 +56,14 @@ export default function contribute(server: PluginServerContext) {
   const viewers = new Viewers();
   const connections = new Connections({
     agents: agentPort,
-    startWatcher: (root, binaryPath) => startWatcher(root, binaryPath, { log }),
+    startWatcher: (root, binaryPath) =>
+      startWatcher(root, binaryPath, {
+        log,
+        resolveBinary: async () => {
+          const found = await lookupBinary();
+          return found.ok ? found.binary.path : null;
+        },
+      }),
     findBinary: lookupBinary,
     resolveRoot: (cwd) => resolveRoot(cwd),
     settings: () => settings,
@@ -81,11 +89,15 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(disconnectRpc, async ({ agentId }, context) => {
     await take(context);
-    return connections.disconnect(agentId);
+    return connections.disconnectCommand(agentId);
   });
   server.handle(sendNowRpc, async ({ agentId }, context) => {
     await take(context);
     return connections.sendNow(agentId);
+  });
+  server.handle(usageRpc, async ({ agentId, arg }, context) => {
+    await take(context);
+    return connections.usage(agentId, arg);
   });
   server.handle(viewerRpc, async ({ agentId, kind }, context) => {
     await take(context);

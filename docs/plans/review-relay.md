@@ -1,6 +1,6 @@
 # Plan: the `review-relay` Paseo plugin
 
-Status: revision 3, built as 0.1.0 on branch `review-relay-plugin` and tested live on Paseo 0.21.5 (see "Testing on Paseo 0.21.5"). It follows two adversarial reviews and two advisor passes, whose findings and how each was handled are at the end.
+Status: revision 3, released as 0.1.0 and tested live on Paseo 0.21.5 (see "Testing on Paseo 0.21.5"); 0.1.1 fixes what those tests found (see "0.1.1"). It follows two adversarial reviews and two advisor passes, whose findings and how each was handled are at the end.
 
 ## Goal
 
@@ -354,7 +354,22 @@ Checked live, with this repo's review and the agent that built the plugin:
 - A plugin reload keeps that message and its `pending` record, and sends nothing again.
 - `/review-relay view` opens the viewer in a browser tab of the workspace.
 
-Not yet checked: a closed agent reopened by a message, "Send now" and manual mode in the app, open questions 2 to 5.
+Checked live on Review Relay 0.12.0, 2026-12-17:
+- A comment round trip, with both `attach` processes (VS Code's and the plugin's) on 0.12.0.
+- "Send now" delivers a comment 7 seconds after it was written, inside the quiet time.
+- Manual mode sends only on `/review-relay send`.
+- A comment written while no agent is connected waits in the review and arrives on the next `/review-relay`.
+- An archived agent gets nothing and no timeline row; the comment waits for the next agent connected.
+- After a Paseo restart, the plugin finds the connected agent again and delivers without a new `/review-relay`.
+
+Relied on, not seen: a message reopening a closed agent. Both attempts had the agent already loaded, because opening its tab loads it; claude-enhancements' usage guard relies on the same behaviour. Also not checked: open questions 2 to 5.
+
+## 0.1.1
+
+From the live tests:
+- `/review-relay off` and `send` on an agent that isn't connected used to fail silently (the slash command drops RPC results). Now every command answers with a timeline row: not connected, nothing waiting, a failed send (also a second one during a run of failures, which the timers report only once), a failed disconnect, an unknown argument. Rows are never written to an archived agent.
+- A binary older than Review Relay 0.11.0 is refused, with a message naming it, instead of falling through to the next candidate. Output without a version number (a development build) is accepted.
+- The watcher looks for the binary again before each restart of `review-relay attach`, and a missing binary is retried with backoff rather than failing for good, so a removed old version's folder no longer leaves it offline, and an update takes effect at the next restart. A running `attach` is not restarted for an update; the README says to reload the plugin. The pill shows the binary the last lookup found, which can differ from the one a running `attach` uses until then.
 
 ## Known limitations in 0.1.0
 
