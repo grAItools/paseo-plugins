@@ -115,8 +115,8 @@ export class TestEnv {
       ...current.daemon,
       listen: this.listen,
       relay: { enabled: false },
-      mcp: { injectIntoAgents: false },
-      browserTools: { enabled: false },
+      // Paseo tools on, for the plugin's review_relay_* tools, with every built-in group off.
+      tools: { enabled: true, groups: { orchestration: false, schedules: false, changeRequests: false, browser: false } },
     };
     current.agents = { ...current.agents, resumeOnStartup: false };
     current.pluginsEnabled = true;

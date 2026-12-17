@@ -94,6 +94,29 @@ async function comment(root, body, line = 0) {
   return Date.now();
 }
 
+/** Posts a human comment and answers the comment the review server wrote. */
+async function commentJson(root, body, line = 0) {
+  const res = await fetchTimeout(`${endpoint(root)}/v1/comments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: "example.ts", line, body, source: "human" }),
+  });
+  if (res.status !== 201) throw new Error(`POST /v1/comments: ${res.status}`);
+  return (await res.json()).comment;
+}
+async function reviewComments(root) {
+  const res = await fetchTimeout(`${endpoint(root)}/v1/comments`);
+  return (await res.json()).comments ?? [];
+}
+/** Sends a prompt, waits for the turn, and answers the names of the tools it called. */
+async function turn(id, text) {
+  const from = ((await c.fetchAgentTimeline(id))?.entries ?? []).length;
+  await c.sendAgentMessage(id, text);
+  await until(`turn of ${id.slice(0, 8)}`, async () => (await status(id)) === "idle" && ((await c.fetchAgentTimeline(id))?.entries ?? []).length > from + 1, 240_000, 1500);
+  const entries = ((await c.fetchAgentTimeline(id))?.entries ?? []).slice(from);
+  return { calls: entries.filter((e) => e?.item?.type === "tool_call").map((e) => String(e.item.name ?? "")) };
+}
+
 /** Daemon log lines (all rotated files of the test home), parsed. */
 function logLines() {
   const lines = [];
@@ -231,12 +254,31 @@ async function main() {
   const batched = batch[0];
   check("2 two comments make one message", batch.length === 1 && batched.text.includes("batch one") && batched.text.includes("batch two"),
     `${batch.length} message(s)`);
+  check("2 the message names the tools and the command line", Boolean(batched?.text.includes("review_relay_reply") && batched.text.includes("comments reply")));
   if (batched?.time) {
     const delay = batched.time - second;
     check("2 sent after the quiet time", delay >= QUIET * 1000 - 1000 && delay < QUIET * 1000 + 10_000, `${(delay / 1000).toFixed(1)} s after the second comment`);
   } else {
     record("2 sent after the quiet time", null, "no timestamp for the message");
   }
+  await idle(a);
+
+  // Agent tools: A was reloaded on connect, so it has the review_relay_* tools. In manual mode no
+  // notification goes out, so only the explicit prompt makes A answer the thread.
+  await settings({ mode: "manual" });
+  const toolThread = await commentJson(repo, "tool question", 9);
+  const toolTurn = await turn(a, `Use the review_relay_reply tool to reply to the thread ${toolThread.id} with the body "tool answer e2e". ` +
+    `Don't run any shell command. ${ONE_LINE}`);
+  const replies = (await reviewComments(repo)).filter((one) => one.parentId === toolThread.id);
+  const toolReply = replies.find((one) => one.body.includes("tool answer e2e"));
+  check("2 a tool reply lands in the review as the agent's", Boolean(toolReply && toolReply.source === "agent" && toolReply.author === "Agent"),
+    toolReply ? `${toolReply.author} (${toolReply.source})` : `${replies.length} replies; calls: ${toolTurn.calls.join(", ")}`);
+  check("2 the agent used the tool, not the shell", toolTurn.calls.some((name) => name.endsWith("review_relay_reply")) && !toolTurn.calls.includes("Bash"),
+    toolTurn.calls.join(", "));
+  before = (await notifications(a)).length;
+  await settings({ mode: "auto" });
+  await sleep((QUIET + 6) * 1000);
+  check("2 an answered thread sends nothing", (await notifications(a)).slice(before).every((m) => !m.text.includes("tool question")));
   await idle(a);
 
   // Merging: A waits on a permission prompt, so its turn stays open and the plugin's message waits
