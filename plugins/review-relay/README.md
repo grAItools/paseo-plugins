@@ -89,7 +89,7 @@ It starts a second Paseo daemon with its own home, port, `TMPDIR` and `XDG_CONFI
 folder, installs this working tree there, and drives the plugin and four Claude Haiku agents through its
 RPCs: the commands, batching, a merge into a queued message, a message held after Stop, Send now, manual mode,
 an archived agent, and a closed agent after a restart. Your own daemon, agents and reviews are not touched. It needs the
-Paseo desktop app running (for its CLI), `~/.local/bin/review-relay` and a Claude login, and takes about
+Paseo desktop app running (for its CLI), `~/.local/bin/review-relay` and a Claude login, and takes 4 to 6
 6 minutes. Run it by hand, not in CI: before each release, and after each Paseo update.
 
 Exit codes: 0 all passed, 1 a failure or a process left running, 2 only inconclusive checks, 3 another
