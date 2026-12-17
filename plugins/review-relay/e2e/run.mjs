@@ -1,0 +1,459 @@
+#!/usr/bin/env node
+// End-to-end tests of the review-relay plugin in a temporary Paseo daemon. Run by hand, never in CI:
+//   node plugins/review-relay/e2e/run.mjs
+// Needs the Paseo desktop app running (for its bundled CLI), ~/.local/bin/review-relay and a Claude
+// login. Plan, isolation rules and pass criteria: docs/plans/review-relay-e2e.md.
+import { DatabaseSync } from "node:sqlite";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { PLUGIN_DIR, REVIEW_RELAY_BINARY, TestEnv, sleep, until } from "./lib.mjs";
+
+const MODEL = { provider: "claude", model: "claude-haiku-5-5", modeId: "bypassPermissions" };
+const QUIET = 8; // seconds; the default is 30, the logic is the same
+const NEW_COMMENTS = "Review Relay: new comments";
+const ONE_LINE = "Keep every reply to one line.";
+
+const results = [];
+function record(step, ok, evidence) {
+  results.push({ step, ok, evidence });
+  console.log(`${ok === true ? "PASS" : ok === false ? "FAIL" : "INCONCLUSIVE"}  ${step}${evidence ? `: ${evidence}` : ""}`);
+}
+function check(step, condition, evidence) {
+  record(step, Boolean(condition), evidence);
+  return Boolean(condition);
+}
+
+// Exit codes: 0 all passed, 1 a failure or a leftover process, 2 inconclusive only, 3 another run active.
+const lock = path.join(tmpdir(), "rr-e2e.lock");
+let lockFd;
+try {
+  lockFd = openSync(lock, "wx");
+} catch {
+  console.error(`another run holds ${lock}; remove it if no run is active`);
+  process.exit(3);
+}
+
+let env;
+let c;
+const rpc = (method, input) => c.invokePluginRpc("review-relay", method, input);
+
+async function settings(patch) {
+  const read = await rpc("settings.review-relay.read", {});
+  const written = await rpc("settings.review-relay.write", { revision: read.revision, values: { ...read.values, ...patch } });
+  if (written.status !== "saved") throw new Error(`settings write: ${JSON.stringify(written)}`);
+}
+
+async function status(id) {
+  const fetched = await c.fetchAgent(id);
+  return fetched?.agent?.status ?? fetched?.status ?? null;
+}
+/** Waits for a turn to end; an agent in error, or closed, is a failure here. */
+const idle = (id, ms = 240_000) =>
+  until(`agent ${id.slice(0, 8)} idle`, async () => {
+    const s = await status(id);
+    if (s === "error" || s === "closed") throw new Error(`agent ${id.slice(0, 8)} is ${s}`);
+    return s === "idle";
+  }, ms, 2000);
+
+async function createAgent(repo, title, prompt) {
+  const created = await c.createAgent({ ...MODEL, cwd: repo, env: env.agentEnv, title, initialPrompt: prompt });
+  await idle(created.id);
+  env.snapshot();
+  return created.id;
+}
+
+/** The user messages of an agent, in order, from its timeline: the plugin's notifications are among them. */
+async function userMessages(id) {
+  const payload = await c.fetchAgentTimeline(id);
+  return (payload?.entries ?? [])
+    .filter((entry) => entry?.item?.type === "user_message" && typeof entry.item.text === "string")
+    .map((entry) => ({ text: entry.item.text, messageId: entry.item.messageId, time: Date.parse(entry.timestamp) || null }));
+}
+const notifications = async (id) => (await userMessages(id)).filter((m) => m.text.includes(NEW_COMMENTS));
+const fetchTimeout = (url, init = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
+const timeline = async (id) => JSON.stringify(await c.fetchAgentTimeline(id));
+async function prompts(id) {
+  const index = await c.listAgentTimelinePrompts(id);
+  return JSON.stringify(index);
+}
+const count = (text, needle) => text.split(needle).length - 1;
+
+function endpoint(root) {
+  const found = env.reviewEndpoint().find((d) => d.root === root);
+  if (!found) throw new Error(`no review server descriptor for ${root}`);
+  return found.endpoint.replace(/\/$/, "");
+}
+async function comment(root, body, line = 0) {
+  const res = await fetchTimeout(`${endpoint(root)}/v1/comments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: "example.ts", line, body, source: "human" }),
+  });
+  if (res.status !== 201) throw new Error(`POST /v1/comments: ${res.status}`);
+  return Date.now();
+}
+
+/** Daemon log lines (all rotated files of the test home), parsed. */
+function logLines() {
+  const lines = [];
+  for (const file of env.daemonLogFiles()) {
+    let text = "";
+    try {
+      text = readFileSync(file, "utf8");
+    } catch {} // rotated away between the listing and the read
+    for (const line of text.split("\n")) {
+      try {
+        lines.push(JSON.parse(line));
+      } catch {}
+    }
+  }
+  return lines;
+}
+
+function agentRecord(id) {
+  const dir = path.join(env.home, "agents");
+  for (const project of existsSync(dir) ? readdirSync(dir) : []) {
+    const file = path.join(dir, project, `${id}.json`);
+    if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8"));
+  }
+  return null;
+}
+
+/** C's queue rows now, read-only from the test daemon's database. */
+function queueRows(recipient) {
+  let db = null;
+  try {
+    db = new DatabaseSync(path.join(env.home, "paseo.db"), { readOnly: true });
+    return db.prepare("select id_json from agent_message_queue_items where recipient_id = ?").all(recipient);
+  } catch {
+    return null; // the database was busy: unknown, not empty
+  } finally {
+    db?.close();
+  }
+}
+
+/** Polls the test daemon's queue table read-only and keeps the first sighting of each item. */
+function queueWatcher(recipient) {
+  const seen = new Map();
+  let db = null;
+  const timer = setInterval(() => {
+    try {
+      db ??= new DatabaseSync(path.join(env.home, "paseo.db"), { readOnly: true });
+      for (const row of db.prepare("select id_json, enqueued_at, text_json from agent_message_queue_items where recipient_id = ?").all(recipient)) {
+        if (!seen.has(row.id_json)) seen.set(row.id_json, { enqueuedAt: Date.parse(row.enqueued_at), text: row.text_json, seenAt: Date.now() });
+      }
+    } catch {}
+  }, 50);
+  return {
+    seen,
+    stop() {
+      clearInterval(timer);
+      try {
+        db?.close();
+      } catch {}
+    },
+  };
+}
+
+async function main() {
+  env = new TestEnv();
+  const repo = env.repo("repo");
+  await env.startDaemon();
+  c = await env.client();
+  const existing = (await c.fetchAgents({}))?.entries ?? [];
+  if (!check("0 the test daemon starts empty", existing.length === 0, `${existing.length} agents`)) {
+    throw new Error("stopping: not a fresh daemon");
+  }
+  env.run(["plugin", "install", PLUGIN_DIR, "--json"], 180_000);
+  await until("plugin settings", async () => {
+    try {
+      return await rpc("settings.review-relay.read", {});
+    } catch {
+      return null;
+    }
+  }, 60_000, 1000);
+  const wanted = { binaryPath: REVIEW_RELAY_BINARY, quietSeconds: QUIET, maxWaitSeconds: 60, mode: "auto" };
+  await settings(wanted);
+  const readBack = (await rpc("settings.review-relay.read", {})).values;
+  if (!check("0 settings read back as written", Object.entries(wanted).every(([k, v]) => readBack[k] === v), JSON.stringify(readBack))) {
+    throw new Error("stopping: settings not applied");
+  }
+
+  // Step 0: the agent's shell must have the test folders before any plugin message reaches it.
+  const expected = `${env.tmp}|${env.config}|${env.home}`;
+  const a = await createAgent(repo, "e2e A",
+    `Run exactly this shell command and reply with only its output: printf '%s|%s|%s\\n' "$TMPDIR" "$XDG_CONFIG_HOME" "$PASEO_HOME". ${ONE_LINE}`);
+  if (!check("0 agent shell uses the test folders", (await timeline(a)).includes(expected), expected)) {
+    throw new Error("stopping: an agent could reach real review state");
+  }
+
+  // Step 1: commands.
+  const rowAfter = async (id, method, input, text) => {
+    await rpc(method, input);
+    return until(`row "${text}"`, async () => (await timeline(id)).includes(text), 15_000).catch(() => false);
+  };
+  check("1 unknown argument", await rowAfter(a, "review.usage", { agentId: a, arg: "bogus" }, 'Unknown argument \\"bogus\\"'));
+  check("1 send before connecting", await rowAfter(a, "review.send-now", { agentId: a }, "Not connected to Review Relay"));
+  const notConnectedRows = count(await timeline(a), "Not connected to Review Relay");
+  await rpc("review.disconnect", { agentId: a });
+  await until("second not-connected row", async () => count(await timeline(a), "Not connected to Review Relay") > notConnectedRows, 15_000)
+    .then(() => check("1 off before connecting", true))
+    .catch(() => check("1 off before connecting", false));
+  const connected = await rpc("review.connect", { agentId: a });
+  check("1 connect", connected.ok && connected.root === repo, JSON.stringify(connected));
+  await until("start message", async () => (await prompts(a)).includes("I'm reviewing this workspace"), 30_000);
+  await idle(a);
+  check("1 send with nothing waiting", await rowAfter(a, "review.send-now", { agentId: a }, "Nothing waiting to send"));
+  const viewer = await rpc("review.viewer", { agentId: a, kind: "branch" });
+  const viewerOk = viewer.ok && /^http:\/\/127\.0\.0\.1:\d+/.test(viewer.url) && (await fetchTimeout(viewer.url)).status === 200;
+  check("1 viewer answers on 127.0.0.1", viewerOk, viewer.url ?? viewer.error);
+  env.snapshot();
+  check("1 off disconnects", await rowAfter(a, "review.disconnect", { agentId: a }, "Disconnected from Review Relay"));
+  const metadataCleared = await until("metadata cleared on disk", () => {
+    const rec = agentRecord(a);
+    return rec && !rec.metadata?.reviewRelay;
+  }, 15_000).catch(() => false);
+  check("1 off clears the agent's metadata", metadataCleared);
+  env.snapshot();
+
+  // Step 2: comments.
+  await rpc("review.connect", { agentId: a });
+  await until("start message 2", async () => count(await prompts(a), "I'm reviewing this workspace") >= 2, 30_000);
+  await idle(a);
+  let before = (await notifications(a)).length;
+  await comment(repo, "batch one");
+  await sleep(4000);
+  const second = await comment(repo, "batch two", 1);
+  await until("batched message", async () => (await notifications(a)).length > before, 60_000);
+  await sleep(QUIET * 1000); // a second message, if any, would come within the quiet time
+  const batch = (await notifications(a)).slice(before);
+  const batched = batch[0];
+  check("2 two comments make one message", batch.length === 1 && batched.text.includes("batch one") && batched.text.includes("batch two"),
+    `${batch.length} message(s)`);
+  if (batched?.time) {
+    const delay = batched.time - second;
+    check("2 sent after the quiet time", delay >= QUIET * 1000 - 1000 && delay < QUIET * 1000 + 10_000, `${(delay / 1000).toFixed(1)} s after the second comment`);
+  } else {
+    record("2 sent after the quiet time", null, "no timestamp for the message");
+  }
+  await idle(a);
+
+  // Merging: A waits on a permission prompt, so its turn stays open and the plugin's message waits
+  // in the queue. (A long `sleep` did not: the agent's turn ended early.)
+  await c.setAgentMode(a, "default");
+  await c.sendAgentMessage(a, `Run the shell command \`touch e2e-marker\`, then reply "done". ${ONE_LINE}`);
+  const permission = await until("A at a permission prompt", async () => {
+    const fetched = await c.fetchAgent(a);
+    const agent = fetched?.agent ?? fetched;
+    return agent?.pendingPermissions?.[0] ?? null;
+  }, 60_000, 1000);
+  before = (await notifications(a)).length;
+  await comment(repo, "merge one", 2);
+  const firstQueued = await until("first queued notification", async () => {
+    const items = (await c.listAgentQueue(a))?.items ?? [];
+    return items.length === 1 ? items[0] : null;
+  }, 60_000);
+  await comment(repo, "merge two", 3);
+  const merged = await until("replacement message", async () => {
+    const items = (await c.listAgentQueue(a))?.items ?? [];
+    return items.length === 1 && items[0].id !== firstQueued.id ? items[0] : null;
+  }, 60_000);
+  const mergedText = JSON.stringify(merged);
+  check("2 a change while queued replaces the message", mergedText.includes("merge one") && mergedText.includes("merge two"), "one queue item listing both");
+  // Deny, so the turn ends normally. A cancelled turn would hold the queue: Paseo then keeps queued
+  // messages until the user sends something (measured).
+  await c.respondToPermission(a, permission.id, { behavior: "deny", message: "e2e test: denied on purpose" });
+  await c.setAgentMode(a, MODEL.modeId);
+  await until("merged message delivered", async () => (await notifications(a)).length > before, 60_000).catch(() => null);
+  await idle(a, 240_000);
+  const delivered = (await notifications(a)).slice(before);
+  check("2 one merged message delivered", delivered.length === 1 && delivered[0].text.includes("merge one") && delivered[0].text.includes("merge two"),
+    `${delivered.length} delivered`);
+
+  // "Send now" inside the quiet time.
+  before = (await notifications(a)).length;
+  const postedNow = await comment(repo, "send now", 4);
+  await rpc("review.send-now", { agentId: a });
+  const sentNow = await until("send-now message", async () => (await notifications(a))[before], 20_000);
+  if (sentNow.time) {
+    check("2 send now skips the quiet time", sentNow.time - postedNow < 3000 && sentNow.text.includes("send now"),
+      `${((sentNow.time - postedNow) / 1000).toFixed(1)} s after the comment`);
+  } else {
+    record("2 send now skips the quiet time", null, "no timestamp for the message");
+  }
+  await idle(a);
+
+  // Manual mode.
+  await settings({ mode: "manual" });
+  before = (await notifications(a)).length;
+  await comment(repo, "manual", 5);
+  await sleep((QUIET + 6) * 1000);
+  check("2 manual mode sends nothing by itself", (await notifications(a)).length === before);
+  await rpc("review.send-now", { agentId: a });
+  await until("manual send", async () => (await notifications(a)).length > before, 20_000)
+    .then(() => check("2 manual mode sends on send-now", true))
+    .catch(() => check("2 manual mode sends on send-now", false));
+  await settings({ mode: "auto" });
+  await idle(a);
+  env.snapshot();
+
+  // Step 3: archived agent.
+  await c.archiveAgent(a);
+  const archivedAt = await until("archivedAt on disk", () => agentRecord(a)?.archivedAt, 15_000);
+  const archivedRowsBefore = count(await timeline(a), "Review Relay");
+  before = (await notifications(a)).length;
+  await comment(repo, "while archived", 6);
+  await sleep((QUIET + 8) * 1000);
+  check("3 archived agent gets no message", (await notifications(a)).length === before);
+  check("3 archived agent stays archived", agentRecord(a)?.archivedAt === archivedAt, `archivedAt ${agentRecord(a)?.archivedAt}`);
+  check("3 archived agent gets no row", count(await timeline(a), "Review Relay") === archivedRowsBefore);
+  const b = await createAgent(repo, "e2e B", `Reply "ready". ${ONE_LINE}`);
+  await rpc("review.connect", { agentId: b });
+  const startB = await until("B start message", async () => {
+    const text = await timeline(b);
+    return text.includes("I'm reviewing this workspace") ? text : null;
+  }, 30_000);
+  const waitingLine = /\d+ threads? (is|are) waiting now/.exec(startB)?.[0];
+  check("3 the waiting thread goes to the next agent", Boolean(waitingLine), waitingLine ?? "no waiting count in B's start message");
+  await idle(b);
+  env.snapshot();
+
+  // Step 4: restart and the closed agent, in a review of its own.
+  const repo2 = env.repo("repo2");
+  const cId = await createAgent(repo2, "e2e C", `Reply "ready". ${ONE_LINE}`);
+  // D is a control: closed like C after the restart, never connected and never sent a message.
+  const dId = await createAgent(repo2, "e2e D (control)", `Reply "ready". ${ONE_LINE}`);
+  await rpc("review.connect", { agentId: cId });
+  await until("C start message", async () => (await prompts(cId)).includes("I'm reviewing this workspace"), 30_000);
+  await idle(cId);
+  const baseline = await rpc("review.status", { agentId: cId });
+  if (!check("4 baseline: C connected, nothing waiting", baseline.connected && baseline.waiting === 0, JSON.stringify(baseline))) return;
+
+  await env.stopDaemon();
+  const restartAt = Date.now();
+  await env.startDaemon();
+  c = await env.client();
+  await rpc("review.hello", {});
+  const restored = await until("C restored", async () => {
+    const s = await rpc("review.status", { agentId: cId });
+    return s.connected && s.online && s.waiting === 0 ? s : null;
+  }, 60_000, 1000);
+  check("4 after a restart the plugin finds C again", Boolean(restored));
+  const recordC = agentRecord(cId);
+  const closedBefore = recordC?.lastStatus === "closed" && recordC?.metadata?.reviewRelay?.connected && !recordC.metadata.reviewRelay.pending;
+  if (!check("4 C is closed, still connected, nothing pending", closedBefore, `lastStatus ${recordC?.lastStatus}`)) return;
+  const rowsC = queueRows(cId);
+  if (rowsC === null) {
+    record("4 closed agent reopened by the message", null, "could not read C's queue from paseo.db");
+    return;
+  }
+  if (!check("4 C's queue is empty", rowsC.length === 0)) return;
+  const resumedEarly = logLines().some((l) => l.agentId === cId && l.msg === "Agent resumed from persistence" && l.time >= restartAt);
+  if (resumedEarly) {
+    record("4 closed agent reopened by the message", null, "C was resumed before the comment, by the plugin's status reads");
+    return;
+  }
+
+  // Control: do the plugin's reads and its metadata write on D. If none of them resumes D, a resume
+  // of C after its own metadata write can only come from the send.
+  if (!check("4 control D is closed too", agentRecord(dId)?.lastStatus === "closed", `lastStatus ${agentRecord(dId)?.lastStatus}`)) return;
+  // Repeated, so a resume that only sometimes follows a write is less likely to be missed.
+  const controlAt = Date.now();
+  const dResumed = () => logLines().some((l) => l.agentId === dId && l.msg === "Agent resumed from persistence" && l.time >= controlAt);
+  let controlResumed = false;
+  for (let round = 1; round <= 4 && !controlResumed; round++) {
+    await c.fetchAgent(dId);
+    await c.listAgentQueue(dId);
+    await c.setAgentMetadata(dId, { e2eControl: { round, at: Date.now() } });
+    await sleep(2000);
+    controlResumed = dResumed() || agentRecord(dId)?.lastStatus !== "closed";
+  }
+  record("4 control: reads and a metadata write leave a closed agent closed", controlResumed ? null : true,
+    controlResumed ? "D was resumed: the plugin's writes alone reopen a closed agent" : "D stayed closed through 4 rounds");
+
+  // From here, no per-agent call on C until the verdict.
+  const queue = queueWatcher(cId);
+  const unique = `closed-agent ${Date.now()}`;
+  let resume = null;
+  let postedAt;
+  try {
+    postedAt = await comment(repo2, unique);
+    resume = await until("C resumed", () =>
+      logLines().find((l) => l.agentId === cId && l.msg === "Agent resumed from persistence" && l.time >= postedAt), (QUIET + 60) * 1000, 250)
+      .catch(() => null);
+    await sleep(2000);
+  } finally {
+    queue.stop();
+  }
+  const pendingWrite = logLines().find((l) => l.agentId === cId && l.clientId === "plugin:review-relay" && /metadata\.update/.test(l.msg) && l.time >= postedAt);
+  const queuedEntry = [...queue.seen.entries()].find(([, item]) => item.text.includes(unique));
+  const queuedId = queuedEntry ? JSON.parse(queuedEntry[0]) : null;
+  const queued = queuedEntry?.[1];
+  if (!resume) {
+    record("4 closed agent reopened by the message", false, "no resume of C after the comment");
+    return;
+  }
+  // An error after the delivery doesn't undo it, but it makes the run unclear.
+  const idleError = await idle(cId).then(() => null, (error) => String(error?.message ?? error));
+  const message = (await userMessages(cId)).find((m) => m.text.includes(unique));
+  const times = `metadata write ${pendingWrite?.time ?? "?"}, queued ${queued?.enqueuedAt ?? "not seen"} as ${queuedId ?? "?"}, resumed ${resume.time}, delivered as ${message?.messageId ?? "?"}`;
+  // The resume and the enqueue are logged within a millisecond of each other in either order, since
+  // the daemon loads the agent while it handles the send. What tells the send from the metadata write
+  // is the control D: if a metadata write alone resumed nothing, the resume came from the send.
+  if (!queued || !pendingWrite || !message) {
+    record("4 closed agent reopened by the message", null, `missing a link (${times})`);
+  } else if (resume.time < pendingWrite.time) {
+    record("4 closed agent reopened by the message", null, `an earlier plugin read reopened C (${times})`);
+  } else if (controlResumed) {
+    record("4 closed agent reopened by the message", null, `a metadata write alone reopens a closed agent, so the cause can't be told (${times})`);
+  } else if (Math.abs(resume.time - queued.enqueuedAt) > 1000) {
+    record("4 closed agent reopened by the message", null, `the resume is not at the send (${times})`);
+  } else if (!message.messageId || message.messageId !== queuedId) {
+    record("4 closed agent reopened by the message", null, `the delivered message is not the queued one (${times})`);
+  } else if (idleError) {
+    record("4 closed agent reopened by the message", null, `C's turn after the delivery failed: ${idleError} (${times})`);
+  } else {
+    check("4 closed agent reopened by the message", true, times);
+  }
+}
+
+let failure = null;
+let left = [];
+try {
+  await main();
+} catch (error) {
+  failure = error;
+  record("run", false, String(error?.message ?? error));
+} finally {
+  const failed = Boolean(failure) || results.some((r) => r.ok === false);
+  const inconclusive = results.some((r) => r.ok === null);
+  try {
+    if ((failed || inconclusive) && env) {
+      try {
+        const keep = path.join(tmpdir(), `rr-e2e-logs-${Date.now()}`);
+        mkdirSync(keep);
+        for (const file of env.logFiles()) {
+          try {
+            writeFileSync(path.join(keep, path.basename(file)), readFileSync(file));
+          } catch (error) {
+            console.log(`could not keep ${file}: ${error?.message ?? error}`);
+          }
+        }
+        console.log(`logs kept in ${keep}`);
+      } catch (error) {
+        console.log(`could not keep the logs: ${error?.message ?? error}`);
+      }
+    }
+    if (env) left = await env.cleanup();
+    if (left.length > 0) console.log(`FAIL  cleanup: still running ${left.join(", ")}; kept ${env.T}`);
+  } finally {
+    closeSync(lockFd);
+    try {
+      unlinkSync(lock);
+    } catch {}
+  }
+  const count0 = (ok) => results.filter((r) => r.ok === ok).length;
+  console.log(`\n${count0(true)} passed, ${count0(false)} failed, ${count0(null)} inconclusive`);
+  process.exitCode = failed || left.length > 0 ? 1 : inconclusive ? 2 : 0;
+}
