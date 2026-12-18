@@ -18,10 +18,10 @@ Review Relay 0.11.0 or later.
 - A pill above the composer shows `Review · N waiting` (Immediate mode), `Review · N pending` (Review mode, N =
   threads not yet sent), `Review · offline`, `Review · on hold` or `Review · failed`. Its popover shows the root, the
   binary and its version, the daemon's `TMPDIR`, and has an Immediate | Review switch, "Submit review" (or "Send"
-  when something is unsent, "Retry" when a send failed or the review is offline) and "Disconnect".
-- Short rows in the agent's chat answer the commands: connected, disconnected, review started or submitted, nothing
-  waiting, not connected, an unknown argument, and errors. A submit in Immediate mode that sends writes none: the
-  message is the answer.
+  when something is unsent or a message is held, "Retry" when a send failed or the review is offline) and "Disconnect".
+- Short rows in the agent's chat answer the commands: connected, disconnected, installed, review started, already
+  reviewing, review submitted, nothing waiting, not connected, an unknown argument, and errors. A submit in Immediate
+  mode that sends writes none: the message is the answer.
 - Archiving an agent disconnects it. The plugin forgets it and writes nothing to it; its waiting threads stay in the
   review and go to the next agent you connect.
 

@@ -38,7 +38,7 @@ interface RootConnection {
 interface AgentConnection {
   root: string;
   workspaceId: string | null;
-  /** A send, a decision or the restore failed: the pill offers Retry, or Submit review in Review mode. */
+  /** Set when a later submit or comment event should retry; the pill offers Retry, or Submit review in Review mode. */
   needsResend: boolean;
   /** One error row per run of failures. */
   failing: boolean;
@@ -322,7 +322,7 @@ export class Connections {
   /**
    * The pill's Submit, Send and Retry, and `/review-relay submit`: one message with the threads not
    * yet sent, the overall comment if it changed, and a held message's threads; then Immediate mode.
-   * A missing or offline watcher is started first. Answers in the chat.
+   * A missing or offline watcher is started first. Answers in the chat unless it sends in Immediate mode.
    */
   async submit(agentId: string): Promise<{ ok: boolean; sent: number; error?: string }> {
     await this.ensureRestored();

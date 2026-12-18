@@ -163,7 +163,7 @@ Round 2, In-house Engineer (GLM-5.3, high effort; the first reviewer's server wa
 
 ## Changes for 0.3
 
-0.3 replaced the quiet timer and manual mode with Immediate and Review modes ([review-relay-0.3.md](review-relay-0.3.md)). Step 2 above describes 0.2; the run now checks instead:
+0.3 replaced the quiet timer and manual mode with Immediate and Review modes ([review-relay-0.3.md](review-relay-0.3.md)). Steps 0 to 3 above describe 0.2 (step 4 stands); the run now checks instead:
 - step 0: a 0.2 settings document (with `mode`, `quietSeconds`, `maxWaitSeconds`) seeded before the install still reads `ready`;
 - step 1: `review.submit` before connecting and with nothing waiting;
 - step 2: a comment is sent within 5 seconds; an overall change alone sends nothing and the next comment's message mentions it; Review mode holds two comments, and the submit sends one message with both and returns to Immediate; the tool checks run in Review mode, and the empty submit after them sends nothing; merge and held-after-Stop as before, with `review.submit` in place of Send now. Batching, "Send now during the quiet time" and manual mode are gone;
@@ -179,11 +179,12 @@ the daemon's own address. One Claude Haiku agent is connected.
 It drives that app in headless Firefox over WebDriver BiDi (`e2e/browser.mjs`: Firefox's own `--remote-debugging-port`,
 the `ws` package already in `node_modules`, no browser download, no Playwright). Its 13 checks, in order:
 
+- the connect RPC succeeds;
 - the app asks to allow the plugin, and the test allows it;
 - the pill shows `Review · 0 waiting` and its label isn't cut;
 - the plugin's chat rows render;
 - the popover opens with the Immediate | Review switch and no send button;
-- pressing Review gives `Review · 0 pending` and the server reports Review mode;
+- pressing Review gives `Review · 0 pending` and the server reports Review mode, and that label isn't cut;
 - a comment posted then is held (`Review · 1 pending`, "Submit review (1)", nothing sent);
 - Submit review sends it and returns to Immediate;
 - pressing Immediate with a held comment submits it;
