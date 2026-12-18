@@ -105,8 +105,8 @@ end-to-end test sets it to a local server. `node scripts/pin-review-relay.mjs v<
 `server/pin.ts` from the release's `SHA256SUMS`, cross-checked against the GitHub release API's digests.
 
 The test that starts the real binary is opt-in (`REVIEW_RELAY_INTEGRATION=1 npm test`) and runs it with
-temporary `TMPDIR` and `XDG_CONFIG_HOME` so it never touches real reviews. The design and its reviews are in
-[dev/docs/plans/review-relay.md](../../dev/docs/plans/review-relay.md).
+temporary `TMPDIR` and `XDG_CONFIG_HOME` so it never touches real reviews. The design, its decision records and its reviews are in
+[dev/docs/review-relay/](../../dev/docs/review-relay/README.md).
 
 ### End-to-end test
 
@@ -126,7 +126,7 @@ minutes. Run it by hand, not in CI: before each release, and after each Paseo up
 
 Exit codes: 0 all passed, 1 a failure or a process left running, 2 only inconclusive checks, 3 another
 run is active. On 1 or 2 the logs are kept in `$TMPDIR/rr-e2e-logs-<time>`. Plan and pass criteria:
-[dev/docs/plans/review-relay-e2e.md](../../dev/docs/plans/review-relay-e2e.md).
+[dev/docs/review-relay/e2e.md](../../dev/docs/review-relay/e2e.md).
 
 The UI smoke test drives the real Paseo web app in headless Firefox, about 2 minutes. Run it from the repository root:
 

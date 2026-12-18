@@ -38,9 +38,9 @@ export default function contribute(server: PluginServerContext) {
   let settings: Settings = settingsDefinition.schema.parse({});
   let stopped = false;
 
-  // The server context has no Paseo client (plan F7). RPC handlers and hooks receive one; the most
+  // The server context has no Paseo client (F7 in dev/docs/review-relay/facts.md). RPC handlers and hooks receive one; the most
   // recent is kept and used by watcher events. Whether it stays usable for the plugin's lifetime on 0.21.3
-  // is open question 1 of the plan.
+  // was open question 1 of the 0.1 plan; it held on 0.21.5 (ADR 0004).
   let paseo: PaseoApi | null = null;
   const getPaseo = (): PaseoApi => {
     if (!paseo) throw new Error("no Paseo client yet");
@@ -151,7 +151,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   // Every hook is added after a delay: one added while the plugin is still loading can be missed
-  // (plan F7). Adding an agent.open.before hook reruns it for every open agent, but a session whose
+  // (F7). Adding an agent.open.before hook reruns it for every open agent, but a session whose
   // tools don't change is left alone (0.2 tools spike), so no agent reopens.
   const hooks: (() => void)[] = [];
   const addHooks = () => {

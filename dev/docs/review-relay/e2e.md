@@ -1,6 +1,6 @@
 # Review Relay: end-to-end tests without UI actions
 
-Status: revision 4, approved by review round 3 (findings at the end). Built; extended for 0.2 (download and agent tools) and reworked for 0.3 (send modes, see the end).
+Status: revision 4, approved by review round 3 (findings in [reviews.md](reviews.md#end-to-end-test)). Built; extended for 0.2 (download and agent tools) and reworked for 0.3 (send modes, see the end).
 
 ## Goal
 
@@ -31,7 +31,7 @@ Each claim is marked **[measured]** (read from help text, type files or files on
 - [measured] The review server accepts `POST /v1/comments` with `source: "human"`, which stands in for VS Code. The plugin's own integration test already uses this.
 - [assumed] An agent in the test daemon can use the user's provider logins. Claude Code keeps its login in `~/.claude`, outside the Paseo home. opencode's home is inside the Paseo home (`~/.paseo/opencode-home`), so an in-house opencode agent probably has no login there. The provider is chosen in step 0.
 - [measured] Agent creation takes an `env` record (`protocol/dist/messages.d.ts:2588`), and the daemon config has `agents.resumeOnStartup` (`:107`).
-- [measured] The plugin restores its connections lazily, on the first RPC, subscription or hook (`index.server.ts`, design "Starting up lazily"): after a daemon restart nothing is watched until something calls it.
+- [measured] The plugin restores its connections lazily, on the first RPC, subscription or hook (`index.server.ts`, [ADR 0004](adr/0004-restore-lazily.md)): after a daemon restart nothing is watched until something calls it.
 - [measured] The plugin's messages tell the agent to run the `review-relay` CLI (`server/messages.ts:24-40`, `:52-64`). The binary lookup reads `PASEO_HOME`, else `~/.paseo` (`server/binary.ts:41-44`).
 - [measured] Before each send, the plugin writes the agent's `reviewRelay.pending` metadata (with the new `messageId`) and only then calls `send` (`server/connections.ts:774-779`).
 - [measured] Paseo's message queue is the SQLite table `agent_message_queue_items` in `<home>/paseo.db`, readable with `node:sqlite` opened read-only (used this way on the live home, 2026-12-16).
@@ -118,52 +118,16 @@ Built as `plugins/review-relay/e2e/lib.mjs` and `run.mjs`, run on 2026-12-17 wit
 - The daemon log records the plugin's metadata writes, but not its sends. "Agent resumed from persistence" has the agent and the client, but no request id. A queue row is deleted once dispatched, so the script polls `paseo.db` read-only every 50 ms to see it.
 - That leaves the cause of a resume ambiguous: the closed agent was resumed after the plugin's metadata write and at the same millisecond the message was queued. Step 4 now has a control agent D, closed like C, that gets the plugin's reads and a metadata write but no message. D stayed closed, so **a message from the plugin reopens a closed agent, and its reads and metadata writes do not**. This settles the case the manual tests could not see.
 - A long `sleep` did not keep a Claude turn open, so the merge test holds the agent at a permission prompt and then denies it.
-- **Cancelling a turn holds the agent's queue:** Paseo keeps queued messages, the plugin's included, undelivered while the agent is idle, until the next message to it. Fixed in review-relay 0.1.2 (see [review-relay.md](review-relay.md#012)); step 2 now covers it: the hold survives the plugin's timers, and a new comment or Send now delivers the held thread once.
+- **Cancelling a turn holds the agent's queue:** Paseo keeps queued messages, the plugin's included, undelivered while the agent is idle, until the next message to it. Fixed in review-relay 0.1.2 ([ADR 0015](adr/0015-never-release-a-held-queue.md)); step 2 now covers it: the hold survives the plugin's timers, and a new comment or Send now delivers the held thread once.
 - Deviations from the plan: the quiet time is 8 seconds (the logic is the same as 30); step 4 adds the control agent D, so four agents in all.
 
 ## Review log
 
-Round 1, In-house Senior Engineer (Kimi K3.1 Pro), 2026-12-17: changes requested. Each finding was checked against the source and accepted.
-
-| # | Finding | Change |
-|---|---|---|
-| 1 | Plugin messages tell agents to run the CLI; agents' shells may not get the test `TMPDIR`/`XDG_CONFIG_HOME`; the lookup reads `PASEO_HOME` | `PASEO_HOME`, `TMPDIR`, `XDG_CONFIG_HOME` go to the daemon and to each agent's `env`; step 0 asserts them from the agent's shell |
-| 2 | After a restart the plugin restores only on an RPC or hook | Step 4 calls `review.hello` and waits for `review.status`; `agents.resumeOnStartup` false |
-| 3 | A resume after any plugin call doesn't prove the message reopened B | Read B from disk, no per-agent calls; correlate resume, `pending.messageId` and a unique body; otherwise "inconclusive" |
-| 4 | Cleanup deleted `T` before checking, and viewers don't have `T` in their command line | Close clients, stop by home, find descendants through `/proc`, delete only when nothing is left |
-| 5 | Merge and timing assertions were racy | A busy turn holds the first message; polling with deadlines |
-| 6 | Step 0 didn't test the install, the settings writes or finding the review server | Step 0 now does all three, and checks the agent's turn succeeded |
-
-Round 2, same reviewer: findings 1, 2, 5 and 6 resolved; changes requested. Each new finding was checked and accepted.
-
-| # | Finding | Change |
-|---|---|---|
-| 1 | The plugin writes `pending` before it sends (`connections.ts:774-779`), so the required order was backwards, and the queue item can be dispatched before it's seen | Order is metadata write, send request, resume, turn with the unique body; the queue item isn't required |
-| 2 | Earlier steps leave threads waiting, so "nothing waiting" could never hold; the agent record has `lastStatus`, and the queue is in SQLite | Step 4 uses its own repository and agent C with a clean baseline; status from `lastStatus`, queue from `paseo.db` read-only |
-| 3 | Parent chains break once the daemon exits, and cleanup could wait forever or leave processes | Snapshot descendants (pid and start time) before the stop and after each step; bounded waits; SIGTERM then SIGKILL per validated pid |
-
-Round 3, same reviewer: approved, no blocking findings. Applied: step 0 finds how the log shows the plugin's send request, or step 4 reports "inconclusive"; the cleanup snapshot comes before the stop and includes the daemon's own pid; the cost counts three agents.
-
-### Implementation review
-
-Round 1, In-house Senior Engineer (Kimi K3.1 Pro), on `e2e/lib.mjs` and `e2e/run.mjs`: nine findings, changes requested. All applied but one: a strict "queued before resumed" order, which the measurements rule out (the two are logged within a millisecond of each other, in either order). The control agent D answers the same question instead.
-
-Round 2, In-house Engineer (GLM-5.3, high effort; the first reviewer's server was down): approved. It judged the relaxed step 4 criteria the stronger test, and found the safety rules held. Applied:
-
-| # | Finding | Change |
-|---|---|---|
-| 1 | A log that vanished while being copied skipped cleanup | Each file copied on its own; cleanup always runs |
-| 2 | One control sample could miss a resume that only sometimes follows a write | D gets the reads and a write four times, checked after each |
-| 3 | A delivered message without a `messageId` passed | Inconclusive |
-| 4 | Log parsing read only `daemon.log` | Every `daemon*.log` in the test home |
-| 5 | A busy `paseo.db` failed the run | Inconclusive |
-| 6 | An agent error after the delivery failed step 4 | Inconclusive |
-| 7 | The plan described the earlier cleanup order, batching gap and step 4 rule | Updated here |
-| 8 | Dead `daemonLog()` | Replaced by `daemonLogFiles()` |
+The reviews of this plan and of its implementation are in [reviews.md](reviews.md#end-to-end-test).
 
 ## Changes for 0.3
 
-0.3 replaced the quiet timer and manual mode with Immediate and Review modes ([review-relay-0.3.md](review-relay-0.3.md)). Steps 0 to 3 above describe 0.2 (step 4 stands); the run now checks instead:
+0.3 replaced the quiet timer and manual mode with Immediate and Review modes ([ADR 0021](adr/0021-immediate-and-review-modes.md)). Steps 0 to 3 above describe 0.2 (step 4 stands); the run now checks instead:
 - step 0: a 0.2 settings document (with `mode`, `quietSeconds`, `maxWaitSeconds`) seeded before the install still reads `ready`;
 - step 1: `review.submit` before connecting and with nothing waiting;
 - step 2: a comment is sent within 5 seconds; an overall change alone sends nothing and the next comment's message mentions it; Review mode holds two comments, and the submit sends one message with both and returns to Immediate; the tool checks run in Review mode, and the empty submit after them sends nothing; merge and held-after-Stop as before, with `review.submit` in place of Send now. Batching, "Send now during the quiet time" and manual mode are gone;

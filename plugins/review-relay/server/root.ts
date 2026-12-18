@@ -1,4 +1,4 @@
-// The review root, computed as the core does (plan: "Watchers, one per root" > Root; F1).
+// The review root, computed as the core does (dev/docs/review-relay/design.md, "Watchers" > Root; F1).
 import { execCommand } from "@getpaseo/plugin/server";
 import { realpath } from "node:fs/promises";
 

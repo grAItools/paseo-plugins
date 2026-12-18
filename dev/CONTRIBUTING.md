@@ -46,7 +46,9 @@ A plugin with runtime dependencies needs a `build` step in its `paseo-plugin.jso
    `package.json`, set `"private": true` and the root's `license`, and add the `typecheck` and `test` scripts.
 3. Add a `CHANGELOG.md` like the other plugins', with an `Unreleased` section and a dated section for its first version.
 4. Run `npm install` at the root and commit `package-lock.json`; `npm ci` fails without it.
-5. Add the plugin to the table in the root `README.md`, and run `npm run check`.
+5. Add `dev/docs/<id>/README.md`, with an empty list of decision records, and list the plugin in
+   [dev/docs/README.md](docs/README.md). Its decision records go in `dev/docs/<id>/adr/`.
+6. Add the plugin to the table in the root `README.md`, and run `npm run check`.
 
 ## Review Relay end-to-end tests
 
@@ -62,6 +64,12 @@ settings, or raise the minimum Paseo version; the changelog says so. A patch rel
 
 Each pull request that changes a plugin's behaviour adds a line under `Unreleased` in `plugins/<id>/CHANGELOG.md`.
 Repository-only changes need no entry.
+
+## Design decisions
+
+A pull request that makes a design decision with real alternatives adds an architecture decision record under
+`dev/docs/<id>/adr/`, and keeps the plugin's design document current. The format and the rules for superseding a record
+are in [dev/docs/README.md](docs/README.md#architecture-decision-records).
 
 ## Commit messages
 

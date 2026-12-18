@@ -26,7 +26,8 @@ Review Relay's end-to-end tests are manual; see [its README](plugins/review-rela
 
 - Plugin usage: the plugin's Paseo-owned `README.md` and `OVERVIEW.md`.
 - Changelogs: `plugins/<id>/CHANGELOG.md`.
-- Design and plans: `dev/docs/plans/` and `dev/docs/design/claude-enhancements.md`.
+- Design, decision records (ADRs), facts and history: `dev/docs/<id>/`, indexed in
+  [dev/docs/README.md](dev/docs/README.md). Record a design decision as a new ADR there, in the same pull request.
 - Contributor workflow and releases: [dev/CONTRIBUTING.md](dev/CONTRIBUTING.md).
 - Harness support: [.agents/README.md](.agents/README.md).
 

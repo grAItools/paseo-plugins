@@ -1,4 +1,4 @@
-// The texts sent to agents (plan: "Messages"). Pure functions.
+// The texts sent to agents (dev/docs/review-relay/design.md, "Messages"). Pure functions.
 import type { WaitingThread } from "./types.ts";
 
 /** Quotes like Go's %q for the plain paths we expect: double quotes, `\` and `"` escaped. */

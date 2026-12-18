@@ -19,7 +19,7 @@ import {
 } from "./shared/contracts.ts";
 
 export default function contribute(client: PluginClientContext) {
-  // The server context has no Paseo client (plan F7): handlers and hooks receive one. This call,
+  // The server context has no Paseo client (F7 in dev/docs/review-relay/facts.md): handlers and hooks receive one. This call,
   // made as each app loads, is the earliest one, so the restore starts without waiting for a turn.
   void client.rpc(helloRpc, {}).catch(() => undefined);
 

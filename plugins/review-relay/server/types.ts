@@ -1,5 +1,5 @@
 // Shared server-side types and the ports that keep `connections.ts` testable without Paseo or
-// a real Review Relay binary. See dev/docs/plans/review-relay.md (revision 3) for the design.
+// a real Review Relay binary. See dev/docs/review-relay/design.md for the design.
 
 // ---------------------------------------------------------------------------------------------
 // Review Relay data, as `GET /v1/comments` returns it (core internal/review/model.go, F3).
@@ -27,7 +27,7 @@ export interface CommentsDoc {
 }
 
 // ---------------------------------------------------------------------------------------------
-// State kept on the agent as `metadata.reviewRelay` (plan: "State kept on the agent").
+// State kept on the agent as `metadata.reviewRelay` (design.md: "Stored state").
 
 export interface PendingMessage {
   messageId: string;
@@ -66,7 +66,7 @@ export type SendMode = "immediate" | "review";
 export const METADATA_KEY = "reviewRelay";
 
 // ---------------------------------------------------------------------------------------------
-// Waiting threads (plan: "Terms").
+// Waiting threads (design.md: "Terms").
 
 export interface WaitingThread {
   /** `<id of the last comment>:<hash of its body>`. */
