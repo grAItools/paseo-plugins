@@ -15,9 +15,10 @@ Run from the repository root:
 
 ```bash
 npm ci --ignore-scripts
-npm run typecheck
-npm test
+npm run check
 ```
+
+`npm run check` validates plugins, runs typecheck, and runs all tests. Run it before opening a PR.
 
 Review Relay's end-to-end tests are manual; see [its README](plugins/review-relay/README.md#end-to-end-test).
 

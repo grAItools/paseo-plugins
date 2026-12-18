@@ -11,9 +11,15 @@ Run these commands from the repository root:
 
 ```bash
 npm ci --ignore-scripts
-npm run typecheck
-npm test
+npm run check
 ```
+
+`npm run check` validates plugins, runs typecheck in every workspace and runs all tests. Run it before opening a PR.
+`validate-plugins` checks:
+
+- manifest and package identity and the shared lock entry;
+- required documents, the current-version changelog section, entrypoints and the plugin-root layout;
+- package `files` entries, build steps for runtime dependencies and import boundaries.
 
 ## Workspaces and plugin layout
 
@@ -83,8 +89,11 @@ Each plugin is released on its own:
 
 1. Raise `version` in the plugin's `package.json`, and run `npm install` at the root so `package-lock.json` follows.
 2. Move the plugin's `Unreleased` changelog entries into a dated section for the new version.
-3. Run `npm run typecheck` and `npm test`. For review-relay, also run its [end-to-end
+3. Run `npm run check`. For review-relay, also run its [end-to-end
    test](../plugins/review-relay/README.md#end-to-end-test).
 4. Open a pull request; it is squash-merged.
-5. Tag the merge commit with an annotated tag `<id>-v<version>` and push the tag. Never move a pushed tag. There are no
-   GitHub releases.
+5. Fetch and switch to the merge commit, then run `npm run release:check -- <id>`.
+6. Create and push an annotated `<id>-v<version>` tag on that commit.
+7. Run `npm run release:check -- <id> --tag`.
+
+Never move a pushed tag. There are no GitHub releases.
