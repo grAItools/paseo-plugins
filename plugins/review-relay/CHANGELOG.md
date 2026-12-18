@@ -1,0 +1,85 @@
+# Changelog
+
+All notable changes to this plugin are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions use
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). This plugin is versioned independently of other plugins.
+
+## [Unreleased]
+
+### Fixed
+
+- The binary lookup order in the settings hint and the overview matches the actual lookup.
+
+## [0.3.0] - 2026-12-18
+
+### Added
+
+- Immediate and Review send modes: comments go at once, or stay held until the review is submitted.
+- The pill shows and switches the mode; `/review-relay review` and `/review-relay submit` replace `send`.
+
+### Fixed
+
+- A comment whose send was cut off by a crash or a failed write is sent again, not lost or sent twice.
+
+### Removed
+
+- The quiet and maximum-wait timers, the retry tick, and the mode and timing settings.
+
+## [0.2.0] - 2026-12-18
+
+### Added
+
+- Five `review_relay_*` tools let connected agents read and answer reviews without running the CLI.
+- Consent-gated installation of the pinned Review Relay 0.12.0 binary is available through `/review-relay install` or
+  settings.
+- The archive's SHA-256 hash and the binary's version are checked before installation.
+
+### Changed
+
+- The binary lookup tries downloaded versions after the paseo-vscode extension and before `PATH`, skipping versions
+  below 0.11.0.
+
+### Fixed
+
+- Review Relay's GNU tar release archives install correctly.
+- A broken pinned-install folder is replaced rather than causing every retry to fail.
+
+## [0.1.2] - 2026-12-17
+
+### Fixed
+
+- A message held after Stop is delivered only once when a replacement or new comment is sent.
+- Send now with nothing waiting drops an out-of-date held message.
+
+## [0.1.1] - 2026-12-17
+
+### Changed
+
+- Every `/review-relay` command answers in the chat, including errors and commands with nothing to do.
+- The plugin appears as "grAItools Review Relay"; its ID remains `review-relay`.
+- Binaries older than 0.11.0 are refused instead of falling through to another candidate.
+
+### Fixed
+
+- The binary is found again before `attach` restarts, and a missing one is retried with backoff.
+
+## [0.1.0] - 2026-12-16
+
+### Added
+
+- Review threads written in VS Code or the viewer reach an agent, whose answers appear in the same threads.
+- `/review-relay` connects an agent, with Send now, Disconnect and viewer commands, a composer pill and a settings
+  screen.
+- Threads are batched after 30 seconds without changes, with a two-minute maximum wait. `Quiet seconds` set to 0 sends
+  each change at once, and `manual` mode sends only with Send now.
+- The Review Relay 0.11.0 CLI is found through the path setting, the paseo-vscode extension or `PATH`.
+- Delivery state survives reloads and restarts; newer threads replace queued messages, and archived agents are never
+  written to.
+- Paseo 0.21.3 or later is required.
+
+[Unreleased]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.3.0...main
+[0.3.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.2.0...review-relay-v0.3.0
+[0.2.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.1.2...review-relay-v0.2.0
+[0.1.2]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.1.1...review-relay-v0.1.2
+[0.1.1]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.1.0...review-relay-v0.1.1
+[0.1.0]: https://github.com/grAItools/paseo-plugins/tree/review-relay-v0.1.0
