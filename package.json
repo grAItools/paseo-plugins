@@ -6,6 +6,9 @@
   "workspaces": ["plugins/*"],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces",
-    "test": "npm test --workspaces"
+    "test": "npm test --workspaces && node --test \"dev/scripts/*.test.mjs\"",
+    "validate": "node dev/scripts/validate-plugins.mjs",
+    "check": "npm run validate && npm run typecheck && npm test",
+    "release:check": "node dev/scripts/release-check.mjs"
   }
 }
