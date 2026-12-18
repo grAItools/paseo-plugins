@@ -40,7 +40,20 @@ export async function until(what, check, ms, every = 500) {
 /** The CLI bundled in the running Paseo app: the only one that installs plugins. */
 export function findPaseoCli() {
   const mounts = readdirSync("/tmp").filter((name) => name.startsWith(".mount_paseo"));
-  const found = mounts.map((name) => `/tmp/${name}/resources/bin/paseo`).filter((file) => existsSync(file));
+  let found = mounts.map((name) => `/tmp/${name}/resources/bin/paseo`).filter((file) => existsSync(file));
+  // After an update the old mount can linger with nothing running from it: keep the running app's.
+  if (found.length > 1) {
+    const running = new Set();
+    for (const entry of readdirSync("/proc")) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const exe = readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0")[0];
+        const mount = /^\/tmp\/(\.mount_paseo[^/]+)\/Paseo\.bin$/.exec(exe)?.[1];
+        if (mount) running.add(mount);
+      } catch {}
+    }
+    found = found.filter((file) => running.has(file.split("/")[2]));
+  }
   if (found.length !== 1) throw new Error(`expected one running Paseo app mount, found ${found.length}`);
   return found[0];
 }
@@ -71,12 +84,12 @@ function procStat(pid) {
  */
 export class TestEnv {
   constructor() {
+    this.cli = findPaseoCli(); // first: a failed lookup leaves no folder behind
     this.T = mkdtempSync(path.join(tmpdir(), "rr-e2e-"));
     this.home = path.join(this.T, "home");
     this.tmp = path.join(this.T, "tmp");
     this.config = path.join(this.T, "config");
     for (const dir of [this.home, this.tmp, this.config]) mkdirSync(dir);
-    this.cli = findPaseoCli();
     this.known = new Map(); // pid -> start time: the daemon and everything it started
     this.clients = [];
     this.daemon = null;
@@ -224,7 +237,8 @@ export class TestEnv {
   }
 
   /** Stops everything this test started, then deletes T. Returns the pids left, if any. */
-  async cleanup() {
+  /** Stops everything the test started; removes T unless `keep` (or a process is left). */
+  async cleanup({ keep = false } = {}) {
     // Snapshot first, even if the daemon already exited: cwd and PASEO_HOME still find orphans.
     this.snapshot();
     if (this.daemon && this.daemon.exitCode === null) await this.stopDaemon();
@@ -248,7 +262,7 @@ export class TestEnv {
     await sleep(300);
     this.snapshot();
     const left = this.alive();
-    if (left.length === 0 && this.T.startsWith(path.join(tmpdir(), "rr-e2e-"))) {
+    if (!keep && left.length === 0 && this.T.startsWith(path.join(tmpdir(), "rr-e2e-"))) {
       rmSync(this.T, { recursive: true, force: true });
     }
     return left;

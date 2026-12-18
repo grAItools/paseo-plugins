@@ -4,26 +4,10 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { ComposerPill, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Pressable, Text, View } from "react-native";
-import { disconnectRpc, type ReviewStatus, startReviewRpc, statusRpc, submitRpc } from "../shared/contracts.ts";
+import { disconnectRpc, startReviewRpc, statusRpc, submitRpc } from "../shared/contracts.ts";
+import { pillLabel, sendLabel } from "./pill-labels.ts";
 
 const REFETCH_INTERVAL_MS = 5_000;
-
-function pillLabel(status: ReviewStatus): string {
-  if (!status.online) return "Review · offline";
-  if (status.held) return "Review · held after Stop";
-  if (status.failed) return "Review · send failed";
-  if (status.mode === "review") return `Reviewing · ${status.unsent} to submit`;
-  return `Review · ${status.waiting} waiting`;
-}
-
-/** The popover's send button, or null when Immediate mode has nothing to send. */
-function sendLabel(status: ReviewStatus): string | null {
-  // In Review mode a retry would submit the review, so the button says so.
-  if (status.mode === "review") return `Submit review (${status.unsent})`;
-  if (status.failed || !status.online) return "Retry";
-  if (status.held || status.unsent > 0 || status.overallUnsent) return "Send";
-  return null;
-}
 
 /** The composer pill, shown only while this agent is connected to Review Relay. */
 export function ReviewRelayPill({ agentId, openPopover }: PluginComposerPillItemProps) {

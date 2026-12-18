@@ -15,10 +15,10 @@ Review Relay 0.11.0 or later.
 - `/review-relay view` opens the review's web viewer in a Paseo browser tab of the workspace, showing everything the
   branch changes, uncommitted work included. `/review-relay view files` shows every file instead. Browser tabs need
   the desktop app.
-- A pill above the composer shows `Review · N waiting`, `Reviewing · N to submit`, `Review · offline`,
-  `Review · held after Stop` or `Review · send failed`. Its popover shows the root, the binary and its version, the
-  daemon's `TMPDIR`, and has an Immediate | Review switch, "Submit review" (or "Send" and "Retry" when something
-  is unsent or a send failed) and "Disconnect".
+- A pill above the composer shows `Review · N waiting` (Immediate mode), `Review · N pending` (Review mode, N =
+  threads not yet sent), `Review · offline`, `Review · on hold` or `Review · failed`. Its popover shows the root, the
+  binary and its version, the daemon's `TMPDIR`, and has an Immediate | Review switch, "Submit review" (or "Send"
+  and "Retry" when something is unsent or a send failed) and "Disconnect".
 - Short rows in the agent's chat answer each command: connected, disconnected, review started or submitted, nothing
   waiting, not connected, an unknown argument, and errors.
 - Archiving an agent disconnects it. The plugin forgets it and writes nothing to it; its waiting threads stay in the
@@ -35,7 +35,7 @@ Messages are queued, so they never interrupt a running turn; a message still in 
 also lists the newer threads. A change to the overall comment alone sends nothing, since the editors save it while
 you type; the next message, or a submit, says it changed. Review Relay has no drafts: held comments are already in the
 review, and an agent that lists comments sees them. A failed send is not retried on a timer: the pill shows
-`send failed` and its Retry resends; in Immediate mode the next comment does too.
+`failed` and its Retry resends; in Immediate mode the next comment does too.
 
 Stopping the agent's turn makes Paseo hold its queue, the plugin's message included, until the agent's next message.
 The plugin never releases the hold on its own. A submit, or in Immediate mode a new comment, sends one message with
@@ -124,3 +124,16 @@ minutes. Run it by hand, not in CI: before each release, and after each Paseo up
 Exit codes: 0 all passed, 1 a failure or a process left running, 2 only inconclusive checks, 3 another
 run is active. On 1 or 2 the logs are kept in `$TMPDIR/rr-e2e-logs-<time>`. Plan and pass criteria:
 [docs/plans/review-relay-e2e.md](../../docs/plans/review-relay-e2e.md).
+
+The UI smoke test drives the real Paseo web app in headless Firefox, about 2 minutes:
+
+```bash
+nice node plugins/review-relay/e2e/ui.mjs
+```
+
+The same harness serves the app from the test daemon (`features.webUi.enabled`); `e2e/browser.mjs` drives it over
+WebDriver BiDi, with no browser download. With one Haiku agent connected, it checks that the plugin is allowed, the
+pill shows and its label isn't cut, the chat rows render, the popover's switch puts the agent in Review mode, a
+comment is held and counted, Submit review sends it and returns to Immediate, and Disconnect removes the pill. It
+also needs Firefox on `PATH`. Run it with `run.mjs`, whose lock it shares. On failure it keeps the test folder, with
+screenshots in `ui/`. Exit codes as above, without 2.

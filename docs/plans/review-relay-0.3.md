@@ -43,8 +43,9 @@ The pill switches modes and sends. The quiet timer, its maximum wait, the 60-sec
   - `status` returns `mode`, `unsent`, `overallUnsent`, `failed`; `unansweredMinutes` removed. `waiting` stays the count of waiting threads.
 - `shared/contracts.ts`: settings keep `binaryPath` only, at version 1. The live daemon stores `{"version":1,"values":{"binaryPath":"","mode":"auto","quietSeconds":0,"maxWaitSeconds":120}}` in `<PASEO_HOME>/plugin-settings/review-relay/review-relay.json`; the schema's Zod object drops unknown keys, but whether the daemon's store accepts that document is not read, so the e2e checks it; `review.send-now` becomes `review.submit`; new `review.start-review`; `ReviewStatus` as above.
 - `client/command.ts`, `index.client.tsx`: `review` and `submit` replace `send`.
-- `client/pill.tsx`:
-  - label: `Review · offline`, `Review · held after Stop`, `Review · send failed`, `Reviewing · N to submit` (Review mode, N = unsent threads), `Review · N waiting` (Immediate);
+- `client/pill.tsx`, `client/pill-labels.ts`:
+  - the label and button logic moves to `pill-labels.ts`; the pill cuts its label at about 18 characters (measured in the Paseo 0.21.6 web app);
+  - labels: `Review · offline`, `Review · on hold`, `Review · failed`, `Review · N pending` (Review mode, N = threads not yet sent), `Review · N waiting` (Immediate);
   - popover: a two-way switch Immediate | Review; in Review mode "Submit review (N)", N as in the label; in Immediate mode "Send" when something is unsent or held, "Retry" when the last send failed; "Disconnect".
 - `client/settings-screen.tsx`: the mode and timing fields go.
 - `index.server.ts`: the settings subscription keeps only the binary path; the new RPCs.
@@ -53,12 +54,13 @@ The pill switches modes and sends. The quiet timer, its maximum wait, the 60-sec
 
 ## Tests
 
-- Unit (`connections.test.ts`): replace the timer and mode tests with: Immediate sends on a change with no delay; an overall change alone sends nothing, then a thread's message says the overall comment changed; Review holds; Submit sends the unsent threads, returns to Immediate, and keeps the mode on failure; Submit with nothing waiting drops a held message; Submit restores a missing watcher; the mode survives a restore; connect resets it; a lost replacement marks the agent failing; a failed restore reports `failed`, and Submit restores the watcher and sends. `decide.test.ts` loses the `unansweredMinutes` cases.
+- Unit (`connections.test.ts`): replace the timer and mode tests with: Immediate sends on a change with no delay; an overall change alone sends nothing, then a thread's message says the overall comment changed; Review holds; Submit sends the unsent threads, returns to Immediate, and keeps the mode on failure; Submit with nothing waiting drops a held message; Submit restores a missing watcher; the mode survives a restore; connect resets it; a lost replacement marks the agent failing; a failed restore reports `failed`, and Submit restores the watcher and sends. `decide.test.ts` loses the `unansweredMinutes` cases. `client/pill-labels.test.ts` has a table test for the labels and checks every label fits 18 characters for counts below 10.
 - End-to-end (`e2e/run.mjs`), with the settings no longer setting a mode or times:
   - step 0: before the install, seed the test daemon's settings file with the 0.2 document above; the read must come back `ready` with the binary path;
   - step 1: submit before connecting, submit with nothing waiting;
   - step 2: a comment is sent within a few seconds; Review holds two comments, the status says Review and 2 unsent, Submit sends one message with both and the mode returns to Immediate; the tool checks run in Review mode instead of manual mode; merge and held-after-Stop as today, with Submit in place of Send now;
   - step 3: the comment before the archive is made in Review mode, so it is still waiting when B connects.
+- UI smoke test (`e2e/ui.mjs`, about 2 minutes): headless Firefox over WebDriver BiDi drives the throwaway daemon's built-in web app (`features.webUi.enabled`) with one Claude Haiku agent; 12 checks, passed 12/12. Details in [review-relay-e2e.md](review-relay-e2e.md#ui-smoke-test-03). The screenshots showed the pill cutting labels longer than about 18 characters, hence the shorter labels.
 
 ## Known limit
 
