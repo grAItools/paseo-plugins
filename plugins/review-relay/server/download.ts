@@ -155,13 +155,18 @@ async function runInstall(deps: InstallDeps): Promise<InstallResult> {
     } catch (error) {
       const again = await pinnedBinary(root, PIN.version, runVersion, platform, versionTimeoutMs);
       if (again) return { version: PIN.version, path: again };
+      let stuck = false; // the old folder is still there and could not be moved aside
       try {
-        await rename(versionFolder, path.join(temp, ".replaced"));
+        try {
+          await rename(versionFolder, path.join(temp, ".replaced"));
+        } catch (asideError) {
+          stuck = (asideError as NodeJS.ErrnoException).code !== "ENOENT";
+          throw asideError;
+        }
         await rename(temp, versionFolder);
       } catch {
         const message = error instanceof Error ? error.message : String(error);
-        const code = (error as NodeJS.ErrnoException).code;
-        const hint = code === "ENOTEMPTY" || code === "EEXIST" || code === "EPERM" ? " Delete that folder and try again." : "";
+        const hint = stuck ? " Delete that folder and try again." : "";
         throw new InstallError(`installing Review Relay ${PIN.version} into ${versionFolder} failed: ${message}.${hint}`);
       }
       await rm(path.join(versionFolder, ".replaced"), { recursive: true, force: true }).catch(() => undefined);

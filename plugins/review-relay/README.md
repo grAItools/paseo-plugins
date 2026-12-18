@@ -47,7 +47,8 @@ The plugin looks for the `review-relay` binary in this order:
 1. the path in the plugin's settings;
 2. the Review Relay VS Code extension installed by paseo-vscode (`statiolake.vscode-review-relay`), whose binary is
    under `bin/<os>-<arch>/`;
-3. the newest version this plugin itself downloaded, under `<PASEO_HOME>/plugin-data/review-relay/bin/`;
+3. the newest version this plugin itself downloaded, under `<PASEO_HOME>/plugin-data/review-relay/bin/`, skipping
+   versions below 0.11.0;
 4. `review-relay` on the daemon's `PATH`.
 
 The first of these that runs is used. If it is older than 0.11.0, the plugin refuses it rather than try the next one,
