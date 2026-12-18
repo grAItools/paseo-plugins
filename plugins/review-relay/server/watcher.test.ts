@@ -181,6 +181,29 @@ test("a non-GET request is not retried after a 503", async (t) => {
   assert.equal(first.requests.length, 1);
 });
 
+test("an error response reads the server's error field, with message as the fallback", async (t) => {
+  const { watcher, first } = setup(t);
+  first.attached();
+  await watcher.ready();
+
+  // The review server sends {"error": …} (server.go), so that field is the detail.
+  const withError = watcher.request("POST", "/a");
+  const rejectionA = assert.rejects(withError, /POST \/a failed with HTTP 400: unknown field "source"/);
+  first.response(first.requests[0]!.id, 400, { error: 'unknown field "source"' });
+  await rejectionA;
+
+  const withMessage = watcher.request("POST", "/b");
+  const rejectionB = assert.rejects(withMessage, /POST \/b failed with HTTP 500: old style/);
+  first.response(first.requests[1]!.id, 500, { message: "old style" });
+  await rejectionB;
+
+  const bare = watcher.request("POST", "/c");
+  const rejectionC = assert.rejects(bare, /POST \/c failed with HTTP 503$/);
+  first.response(first.requests[2]!.id, 503, {});
+  await rejectionC;
+  assert.equal(first.requests.length, 3);
+});
+
 test("a transient exit restarts with backoff and returns to online", async (t) => {
   const { watcher, children, first } = setup(t, { backoffMs: [10] });
   first.attached();

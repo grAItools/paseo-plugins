@@ -3,6 +3,8 @@
 //   node plugins/review-relay/e2e/run.mjs
 // Needs the Paseo desktop app running (for its bundled CLI), ~/.local/bin/review-relay and a Claude
 // login. Plan, isolation rules and pass criteria: docs/plans/review-relay-e2e.md.
+import { execFileSync } from "node:child_process";
+import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,6 +34,37 @@ try {
 } catch {
   console.error(`another run holds ${lock}; remove it if no run is active`);
   process.exit(3);
+}
+
+
+// The binary download: a local server stands in for GitHub's release downloads. It serves the real
+// pinned archive, fetched from GitHub once per run, or a copy with one byte changed.
+const PIN_SOURCE = readFileSync(path.join(PLUGIN_DIR, "server", "pin.ts"), "utf8");
+const PIN_VERSION = PIN_SOURCE.match(/version: "([^"]+)"/)[1];
+const GO_PLATFORM = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch === "x64" ? "amd64" : process.arch}`;
+const ASSET = `/v${PIN_VERSION}/review-relay-${GO_PLATFORM}.tar.gz`;
+const releases = { server: null, body: null, requests: 0 };
+
+async function startReleaseServer() {
+  releases.server = createServer((req, res) => {
+    releases.requests += 1;
+    if (req.url !== ASSET || releases.body === null) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/gzip", "content-length": releases.body.length }).end(releases.body);
+  });
+  await new Promise((resolve, reject) => {
+    releases.server.once("error", reject);
+    releases.server.listen(0, "127.0.0.1", resolve);
+  });
+  return `http://127.0.0.1:${releases.server.address().port}`;
+}
+async function stopReleaseServer() {
+  if (!releases.server) return;
+  releases.server.closeAllConnections?.();
+  await new Promise((resolve) => releases.server.close(() => resolve()));
+  releases.server = null;
 }
 
 let env;
@@ -92,6 +125,29 @@ async function comment(root, body, line = 0) {
   });
   if (res.status !== 201) throw new Error(`POST /v1/comments: ${res.status}`);
   return Date.now();
+}
+
+/** Posts a human comment and returns the comment the review server wrote. */
+async function commentJson(root, body, line = 0) {
+  const res = await fetchTimeout(`${endpoint(root)}/v1/comments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: "example.ts", line, body, source: "human" }),
+  });
+  if (res.status !== 201) throw new Error(`POST /v1/comments: ${res.status}`);
+  return (await res.json()).comment;
+}
+async function reviewComments(root) {
+  const res = await fetchTimeout(`${endpoint(root)}/v1/comments`);
+  return (await res.json()).comments ?? [];
+}
+/** Sends a prompt, waits for the turn, and returns the names of the tools it called and its timeline entries as JSON. */
+async function turn(id, text) {
+  const from = ((await c.fetchAgentTimeline(id))?.entries ?? []).length;
+  await c.sendAgentMessage(id, text);
+  await until(`turn of ${id.slice(0, 8)}`, async () => (await status(id)) === "idle" && ((await c.fetchAgentTimeline(id))?.entries ?? []).length > from + 1, 240_000, 1500);
+  const entries = ((await c.fetchAgentTimeline(id))?.entries ?? []).slice(from);
+  return { calls: entries.filter((e) => e?.item?.type === "tool_call").map((e) => String(e.item.name ?? "")), text: JSON.stringify(entries) };
 }
 
 /** Daemon log lines (all rotated files of the test home), parsed. */
@@ -156,9 +212,50 @@ function queueWatcher(recipient) {
   };
 }
 
+async function downloadChecks() {
+  const binDir = path.join(env.home, "plugin-data", "review-relay", "bin");
+  const entries = () => (existsSync(binDir) ? readdirSync(binDir) : []);
+  let real;
+  try {
+    const res = await fetch(`https://github.com/statiolake/review-relay/releases/download${ASSET}`, { signal: AbortSignal.timeout(120_000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    real = Buffer.from(await res.arrayBuffer());
+  } catch (error) {
+    record("0 download: a wrong checksum installs nothing", null, `could not fetch the release from GitHub: ${error?.message ?? error}`);
+    record("0 download: the pinned release installs and runs", null, "no release to serve");
+    return;
+  }
+
+  const corrupted = Buffer.from(real);
+  corrupted[corrupted.length >> 1] ^= 0xff;
+  releases.body = corrupted;
+  const before = releases.requests;
+  const bad = await rpc("review.install", {});
+  check("0 download: a wrong checksum installs nothing",
+    bad.ok === false && /checksum does not match/.test(bad.error ?? "") && (bad.error ?? "").includes("127.0.0.1") &&
+      releases.requests > before && entries().length === 0,
+    `${bad.error ?? JSON.stringify(bad)}; bin folder: [${entries().join(", ")}]`);
+
+  releases.body = real;
+  const good = await rpc("review.install", {});
+  const expectedPath = path.join(binDir, PIN_VERSION, "review-relay");
+  let reported = "";
+  try {
+    reported = execFileSync(expectedPath, ["version"], { env: env.env, encoding: "utf8", timeout: 15_000 }).trim();
+  } catch (error) {
+    reported = `version failed: ${error?.message ?? error}`;
+  }
+  check("0 download: the pinned release installs and runs",
+    good.ok === true && good.version === PIN_VERSION && good.path === expectedPath && reported.includes(PIN_VERSION) &&
+      entries().join(",") === PIN_VERSION,
+    `${JSON.stringify(good)}; ${reported}; bin folder: [${entries().join(", ")}]`);
+  releases.body = null;
+}
+
 async function main() {
   env = new TestEnv();
   const repo = env.repo("repo");
+  env.env.REVIEW_RELAY_DOWNLOAD_BASE_URL = await startReleaseServer();
   await env.startDaemon();
   c = await env.client();
   const existing = (await c.fetchAgents({}))?.entries ?? [];
@@ -179,6 +276,9 @@ async function main() {
   if (!check("0 settings read back as written", Object.entries(wanted).every(([k, v]) => readBack[k] === v), JSON.stringify(readBack))) {
     throw new Error("stopping: settings not applied");
   }
+
+  // Step 0: the consented download, from the local release server.
+  await downloadChecks();
 
   // Step 0: the agent's shell must have the test folders before any plugin message reaches it.
   const expected = `${env.tmp}|${env.config}|${env.home}`;
@@ -215,11 +315,19 @@ async function main() {
     return rec && !rec.metadata?.reviewRelay;
   }, 15_000).catch(() => false);
   check("1 off clears the agent's metadata", metadataCleared);
+  // Disconnect doesn't reload, so A still has the tools until its next reopen: a call is refused.
+  await idle(a);
+  const refused = await turn(a, `Call the review_relay_list_comments tool once and report its result. Don't run any shell command. ${ONE_LINE}`);
+  check("1 a tool call after off is refused", refused.calls.some((name) => name.endsWith("review_relay_list_comments")) &&
+    refused.text.includes("ask the user to run /review-relay"), refused.calls.join(", "));
   env.snapshot();
 
   // Step 2: comments.
   await rpc("review.connect", { agentId: a });
   await until("start message 2", async () => count(await prompts(a), "I'm reviewing this workspace") >= 2, 30_000);
+  const starts = (await userMessages(a)).filter((m) => m.text.includes("I'm reviewing this workspace"));
+  check("2 the start message names the tools", Boolean(starts.at(-1)?.text.includes("review_relay_list_comments")),
+    `${starts.length} start message(s) in the timeline`);
   await idle(a);
   let before = (await notifications(a)).length;
   await comment(repo, "batch one");
@@ -231,12 +339,37 @@ async function main() {
   const batched = batch[0];
   check("2 two comments make one message", batch.length === 1 && batched.text.includes("batch one") && batched.text.includes("batch two"),
     `${batch.length} message(s)`);
+  check("2 the message names the tools and the command line", Boolean(batched?.text.includes("review_relay_reply") && batched.text.includes("comments reply")));
   if (batched?.time) {
     const delay = batched.time - second;
     check("2 sent after the quiet time", delay >= QUIET * 1000 - 1000 && delay < QUIET * 1000 + 10_000, `${(delay / 1000).toFixed(1)} s after the second comment`);
   } else {
     record("2 sent after the quiet time", null, "no timestamp for the message");
   }
+  await idle(a);
+
+  // Agent tools: A was reloaded on connect, so it has the review_relay_* tools. In manual mode no
+  // notification goes out, so only the explicit prompt makes A answer the thread.
+  await settings({ mode: "manual" });
+  const toolThread = await commentJson(repo, "tool question", 9);
+  const resolveThread = await commentJson(repo, "tool resolve", 11);
+  const toolTurn = await turn(a, `Use the review_relay_reply tool to reply to the thread ${toolThread.id} with the body "tool answer e2e", ` +
+    `then use the review_relay_resolve tool to resolve the thread ${resolveThread.id}. Don't run any shell command. ${ONE_LINE}`);
+  const replies = (await reviewComments(repo)).filter((one) => one.parentId === toolThread.id);
+  const toolReply = replies.find((one) => one.body.includes("tool answer e2e"));
+  check("2 a tool reply lands in the review as the agent's", Boolean(toolReply && toolReply.source === "agent" && toolReply.author === "Agent"),
+    toolReply ? `${toolReply.author} (${toolReply.source})` : `${replies.length} replies; calls: ${toolTurn.calls.join(", ")}`);
+  check("2 the agent used the tools, not the shell",
+    toolTurn.calls.some((name) => name.endsWith("review_relay_reply")) && toolTurn.calls.some((name) => name.endsWith("review_relay_resolve")) &&
+      !toolTurn.calls.includes("Bash"),
+    toolTurn.calls.join(", "));
+  const resolved = (await reviewComments(repo)).find((one) => one.id === resolveThread.id);
+  check("2 a tool resolve marks the thread resolved", resolved?.resolved === true, JSON.stringify(resolved?.resolved));
+  before = (await notifications(a)).length;
+  await settings({ mode: "auto" });
+  await sleep((QUIET + 6) * 1000);
+  check("2 answered and resolved threads send nothing",
+    (await notifications(a)).slice(before).every((m) => !m.text.includes("tool question") && !m.text.includes("tool resolve")));
   await idle(a);
 
   // Merging: A waits on a permission prompt, so its turn stays open and the plugin's message waits
@@ -335,12 +468,14 @@ async function main() {
   await idle(a);
   env.snapshot();
 
-  // Step 3: archived agent.
-  await c.archiveAgent(a);
-  const archivedAt = await until("archivedAt on disk", () => agentRecord(a)?.archivedAt, 15_000);
+  // Step 3: archived agent. The comment goes in first, inside the quiet time: once A is archived the
+  // plugin stops its `review-relay attach`, which ends the review when no front-end (VS Code, in real
+  // use) holds it, so a comment posted after the archive most likely races the review's shutdown.
   const archivedRowsBefore = count(await timeline(a), "Review Relay");
   before = (await notifications(a)).length;
-  await comment(repo, "while archived", 6);
+  await comment(repo, "just before the archive", 6);
+  await c.archiveAgent(a);
+  const archivedAt = await until("archivedAt on disk", () => agentRecord(a)?.archivedAt, 15_000);
   await sleep((QUIET + 8) * 1000);
   check("3 archived agent gets no message", (await notifications(a)).length === before);
   check("3 archived agent stays archived", agentRecord(a)?.archivedAt === archivedAt, `archivedAt ${agentRecord(a)?.archivedAt}`);
@@ -482,6 +617,7 @@ try {
         console.log(`could not keep the logs: ${error?.message ?? error}`);
       }
     }
+    await stopReleaseServer();
     if (env) left = await env.cleanup();
     if (left.length > 0) console.log(`FAIL  cleanup: still running ${left.join(", ")}; kept ${env.T}`);
   } finally {

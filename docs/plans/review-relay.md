@@ -384,6 +384,22 @@ Found by the end-to-end test ([review-relay-e2e.md](review-relay-e2e.md)) and me
 - The slash command's argument parsing moved to `client/command.ts`, with a unit test.
 - The root README has the release steps; the end-to-end test runs before each release and after each Paseo update.
 
+## 0.2.0
+
+Designed in [review-relay-0.2.md](review-relay-0.2.md), which also records what was built and where the build departs from it:
+- Agent tools: a connected agent gets `review_relay_list_comments`, `review_relay_reply`, `review_relay_add_comment`, `review_relay_resolve` and `review_relay_edit_comment`, so it can answer without a shell command or a permission prompt. The messages name both the tools and the command line, since an agent on a provider without tools, or not yet reopened with them, still uses the CLI.
+- Binary download: `/review-relay install` or the settings button downloads the pinned Review Relay release, checked against SHA-256 hashes in `server/pin.ts`. Nothing downloads without one of them. The lookup tries the downloads after the VS Code extension and before `PATH`.
+- The watcher's error rows show the server's `error` text.
+
+## Held after Stop, measured 2026-12-18
+
+A spike on a throwaway daemon (Paseo 0.21.5, Claude Haiku), with the plugin's message queued and the agent stopped at a permission prompt:
+- Stop fires `agent.turn.after` with `outcome: { kind: "canceled", reason: "Interrupted" }`, and the queue is already held when the hook runs (6 to 12 ms after the cancel).
+- A user message sent to the idle agent while the queue is held runs first; the hold is released, and the held review message is dispatched right after the user's turn, which ends with `"completed"`. So the held message does not go ahead of the user's prompt. (The 0.1.2 note above, "the held items are dispatched first", was measured with a queued send, such as the plugin's own.)
+- Withdrawing the only held item also clears `held`; a user message then runs alone.
+
+So 0.2.0 already sends the held message after the user's next turn. What it doesn't do is rebuild it: threads answered during that turn are still listed, and the message lists what was waiting at the time of the Stop.
+
 ## Known limitations in 0.1.0
 
 From the second review of the connection manager, left for later because each needs a failed write or a shutdown at an exact moment:

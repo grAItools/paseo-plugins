@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  defaultDownloadBinDir,
   defaultExtensionsJsonPath,
   findBinary,
   goPlatformDir,
@@ -29,6 +30,7 @@ function baseOptions(dir: string, overrides: Partial<FindBinaryOptions> = {}): F
   return {
     settingPath: "",
     extensionsJsonPath: path.join(dir, "extensions.json"),
+    downloadBinDir: path.join(dir, "downloads", "bin"),
     envPath: "",
     platform: "linux",
     arch: "x64",
@@ -44,6 +46,11 @@ test("defaultExtensionsJsonPath uses PASEO_HOME or ~/.paseo", () => {
   );
   const home = defaultExtensionsJsonPath({});
   assert.ok(home.endsWith("/plugin-data/paseo-vscode/extensions/extensions.json"));
+});
+
+test("defaultDownloadBinDir is the plugin's bin folder under PASEO_HOME or ~/.paseo", () => {
+  assert.equal(defaultDownloadBinDir({ PASEO_HOME: "/custom/home" }), "/custom/home/plugin-data/review-relay/bin");
+  assert.ok(defaultDownloadBinDir({}).endsWith("/plugin-data/review-relay/bin"));
 });
 
 test("goPlatformDir maps Node names to Go names", () => {
@@ -119,6 +126,83 @@ test("extensions.json falls back to relativeLocation when location.path is missi
   });
 });
 
+test("a downloaded binary comes after the extension and before PATH", async () => {
+  await withTempDir(async (dir) => {
+    const downloadBin = path.join(dir, "downloads", "bin");
+    const downloaded = path.join(downloadBin, "0.12.0", "review-relay");
+    await writeFake(downloaded);
+    const pathDir = path.join(dir, "path");
+    await writeFake(path.join(pathDir, "review-relay"));
+    const options = baseOptions(dir, { downloadBinDir: downloadBin, envPath: pathDir });
+    // No extension: the download wins over PATH.
+    assert.deepEqual(await findBinary(options), { ok: true, binary: { path: downloaded, version: "review-relay 0.11.0" } });
+    // With the extension installed, it wins over the download.
+    const extDir = path.join(dir, "ext");
+    const extBin = path.join(extDir, "bin", "linux-amd64", "review-relay");
+    await writeFake(extBin);
+    await writeFile(
+      options.extensionsJsonPath,
+      JSON.stringify([{ identifier: { id: "statiolake.vscode-review-relay" }, version: "0.11.0", location: { path: extDir } }]),
+    );
+    assert.deepEqual(await findBinary(options), { ok: true, binary: { path: extBin, version: "review-relay 0.11.0" } });
+  });
+});
+
+test("the newest downloaded version wins over older ones and non-version folders", async () => {
+  await withTempDir(async (dir) => {
+    const downloadBin = path.join(dir, "downloads", "bin");
+    const older = path.join(downloadBin, "0.11.1", "review-relay");
+    const newest = path.join(downloadBin, "0.13.2", "review-relay");
+    const middle = path.join(downloadBin, "0.12.9", "review-relay");
+    await writeFake(older);
+    await writeFake(newest);
+    await writeFake(middle);
+    // A folder that is not a version is never a candidate.
+    await writeFake(path.join(downloadBin, ".tmp-x", "review-relay"));
+    const result = await findBinary(baseOptions(dir, { downloadBinDir: downloadBin }));
+    assert.deepEqual(result, { ok: true, binary: { path: newest, version: "review-relay 0.11.0" } });
+  });
+});
+
+test("a download folder below MIN_VERSION is skipped, so PATH is used", async () => {
+  await withTempDir(async (dir) => {
+    const downloadBin = path.join(dir, "downloads", "bin");
+    await writeFake(path.join(downloadBin, "0.10.5", "review-relay"));
+    const pathDir = path.join(dir, "path");
+    const onPath = path.join(pathDir, "review-relay");
+    await writeFake(onPath);
+    const result = await findBinary(baseOptions(dir, { downloadBinDir: downloadBin, envPath: pathDir }));
+    assert.deepEqual(result, { ok: true, binary: { path: onPath, version: "review-relay 0.11.0" } });
+  });
+});
+
+test("a downloaded binary that reports a version below MIN_VERSION is a hard error, not a skip to PATH", async () => {
+  await withTempDir(async (dir) => {
+    const downloadBin = path.join(dir, "downloads", "bin");
+    await writeFake(path.join(downloadBin, "0.12.0", "review-relay"));
+    const pathDir = path.join(dir, "path");
+    await writeFake(path.join(pathDir, "review-relay"));
+    const result = await findBinary(
+      baseOptions(dir, { downloadBinDir: downloadBin, envPath: pathDir, runVersion: async () => "0.10.5" }),
+    );
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.match(result.error, /review-relay 0\.10\.5 at .* is too old: this plugin needs 0\.11\.0 or newer/);
+    }
+  });
+});
+
+test("a downloaded folder older than the pin is used when nothing newer exists", async () => {
+  await withTempDir(async (dir) => {
+    const downloadBin = path.join(dir, "downloads", "bin");
+    // Older than the pinned 0.12.0 but at or above MIN_VERSION: the lookup must use it.
+    const downloaded = path.join(downloadBin, "0.11.2", "review-relay");
+    await writeFake(downloaded);
+    const result = await findBinary(baseOptions(dir, { downloadBinDir: downloadBin }));
+    assert.deepEqual(result, { ok: true, binary: { path: downloaded, version: "review-relay 0.11.0" } });
+  });
+});
+
 test("missing or malformed extensions.json falls through to PATH", async () => {
   await withTempDir(async (dir) => {
     const missingJson = path.join(dir, "missing.json");
@@ -156,19 +240,25 @@ test("a candidate that does not answer version is skipped", async () => {
   });
 });
 
-test("nothing found reports the places looked at and the configured setting", async () => {
+test("nothing found reports the places looked at, the configured setting, and the download offer", async () => {
   await withTempDir(async (dir) => {
     const configured = path.join(dir, "missing-binary");
     const extensionsJsonPath = path.join(dir, "extensions.json");
+    const downloadBinDir = path.join(dir, "downloads", "bin");
     const result = await findBinary(
-      baseOptions(dir, { settingPath: configured, extensionsJsonPath, envPath: path.join(dir, "pathdir") }),
+      baseOptions(dir, { settingPath: configured, extensionsJsonPath, downloadBinDir, envPath: path.join(dir, "pathdir") }),
     );
     assert.equal(result.ok, false);
     if (!result.ok) {
       assert.match(result.error, /not found/);
       assert.ok(result.error.includes(configured), "mentions configured setting");
       assert.ok(result.error.includes(extensionsJsonPath), "mentions extensions.json");
+      assert.ok(result.error.includes(downloadBinDir), "mentions the downloads folder");
       assert.ok(result.error.includes("PATH"), "mentions PATH");
+      assert.ok(
+        result.error.includes("/review-relay install"),
+        "says the user can download it",
+      );
     }
   });
 });

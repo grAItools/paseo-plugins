@@ -61,6 +61,37 @@ export const usageRpc = defineRpc({
   output: z.object({ ok: z.boolean() }),
 });
 
+/** The pinned Review Relay release, for the settings screen's download button. */
+export const PinnedRelease = z.object({
+  version: z.string(),
+  /** Where the download would come from: "github.com/statiolake/review-relay", or the override. */
+  source: z.string(),
+});
+export type PinnedRelease = z.infer<typeof PinnedRelease>;
+
+/** What the settings screen's download button offers: the version and its source. */
+export const pinnedReleaseRpc = defineRpc({
+  name: "review.pinned-release",
+  input: z.object({}),
+  output: PinnedRelease,
+});
+
+/**
+ * `/review-relay install` and the settings screen's button: downloads the pinned release. The
+ * download happens only on this explicit request, never on its own. `agentId` is set by the
+ * slash command, whose answer is a chat row; the settings screen sends none.
+ */
+export const installRpc = defineRpc({
+  name: "review.install",
+  input: z.object({ agentId: z.string().optional() }),
+  output: z.object({
+    ok: z.boolean(),
+    version: z.string().optional(),
+    path: z.string().optional(),
+    error: z.string().optional(),
+  }),
+});
+
 /** Starts (or reuses) the review's web viewer and returns its URL, to open in a Paseo browser tab. */
 export const viewerRpc = defineRpc({
   name: "review.viewer",

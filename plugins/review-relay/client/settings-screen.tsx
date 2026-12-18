@@ -1,4 +1,4 @@
-import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
+import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
 import {
   SettingsAction,
   SettingsCard,
@@ -7,8 +7,9 @@ import {
   SettingsSection,
   SettingsSelect,
 } from "@getpaseo/plugin/client/ui";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { type Settings, settingsDefinition } from "../shared/contracts.ts";
+import { installRpc, pinnedReleaseRpc, type Settings, settingsDefinition } from "../shared/contracts.ts";
 
 export function SettingsScreen(_props: PluginSurfaceProps) {
   const settings = useSettings(settingsDefinition);
@@ -73,7 +74,44 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
           />
         </SettingsCard>
       </SettingsSection>
+      <DownloadSection />
     </>
+  );
+}
+
+/** The consent-gated download of the pinned Review Relay release. Nothing runs on its own. */
+function DownloadSection() {
+  const callInstall = useRpc(installRpc);
+  const readRelease = useRpc(pinnedReleaseRpc);
+  const release = useQuery({ queryKey: ["review-relay", "pinned-release"], queryFn: () => readRelease({}) });
+  const install = useMutation({ mutationFn: () => callInstall({}) });
+  const result = install.data;
+  const version = release.data?.version ?? "";
+  const source = release.data?.source ?? "github.com/statiolake/review-relay";
+  const label = install.isPending
+    ? "Downloading..."
+    : version.length > 0
+      ? `Download Review Relay ${version} from ${source}`
+      : `Download Review Relay from ${source}`;
+  return (
+    <SettingsSection title="Download">
+      <SettingsCard>
+        <SettingsAction
+          label="Download Review Relay"
+          hint={`Downloads the pinned Review Relay release from ${source}, checks it against the SHA-256 hash pinned in the plugin's source, and installs it under the plugin's data folder. Nothing downloads until you press this button.`}
+          actionLabel={label}
+          disabled={install.isPending}
+          onPress={() => install.mutate()}
+        />
+        {install.isError ? <SettingsRow label="Download failed" error={String(install.error)} /> : null}
+        {result && result.ok ? (
+          <SettingsRow label={`Installed ${result.version ?? ""}`} hint={result.path} />
+        ) : null}
+        {result && !result.ok && result.error ? (
+          <SettingsRow label="Download failed" error={result.error} />
+        ) : null}
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 

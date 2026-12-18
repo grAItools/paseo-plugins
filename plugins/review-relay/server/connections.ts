@@ -73,7 +73,7 @@ interface DecisionResult {
 }
 
 const NOT_CONNECTED = "Not connected to Review Relay. Run /review-relay to connect this agent.";
-const USAGE = "Use /review-relay to connect, or add off, send, view or view files.";
+const USAGE = "Use /review-relay to connect, or add off, send, install or view [files].";
 const RETRY_INTERVAL_MS = 60_000;
 const WATCHER_READY_MS = 30_000;
 const STATUS_CACHE_MS = 5_000;
@@ -196,6 +196,15 @@ export class Connections {
           lastError: null,
         });
         this.syncRetryInterval();
+        // A metadata change does not rerun agent.open.before, so the session is reloaded to attach
+        // the review_relay_* tools, after the connected state is stored and before the start message.
+        try {
+          if (await this.deps.agents.reloadIfIdle(agentId)) {
+            this.deps.log(`reloaded ${agentId} so the review_relay_* tools attach before the start message`);
+          }
+        } catch (error) {
+          this.deps.log(`reloading ${agentId} after connect failed: ${errorText(error)}`);
+        }
         const delivered = await this.deliver(
           agentId,
           waitingThreads(doc).map((thread) => thread.key),
@@ -293,6 +302,16 @@ export class Connections {
     return { ok: true };
   }
 
+  /** `/review-relay install` succeeded: one row saying where the binary landed. */
+  async installed(agentId: string, version: string, binaryPath: string): Promise<void> {
+    await this.appendIfLive(agentId, "info", `Installed Review Relay ${version} at ${binaryPath}`);
+  }
+
+  /** `/review-relay install` failed: the reason, which already names the URL when there is one. */
+  async installFailed(agentId: string, error: string): Promise<void> {
+    await this.appendIfLive(agentId, "error", `Install failed: ${error}`);
+  }
+
   /** Delivers every waiting thread now, skipping the quiet timer. Says the outcome in the chat. */
   async sendNow(agentId: string): Promise<{ ok: boolean; sent: number; error?: string }> {
     await this.ensureRestored();
@@ -354,6 +373,29 @@ export class Connections {
       };
     });
   }
+
+  /**
+   * The review the agent is connected to now, for the agent tools (tools.ts): every request goes to
+   * that root, so a tool's read and its write cannot land in two reviews. Awaits the scan; each
+   * request runs on the root's chain, so one made while restore is still starting the watcher waits
+   * for it. Throws NotConnectedError, here or from a request, unless the agent is the one connected
+   * to that root and the watcher exists.
+   */
+  async reviewFor(agentId: string): Promise<ReviewRequest> {
+    await this.ensureRestored();
+    const root = this.agents.get(agentId)?.root;
+    if (!root) throw new NotConnectedError();
+    return <T = unknown>(method: string, path: string, body?: unknown) =>
+      this.chain(root, async () => {
+        const entry = this.roots.get(root);
+        const watcher = entry?.watcher;
+        if (this.agents.get(agentId)?.root !== root || entry?.agentId !== agentId || !watcher) {
+          throw new NotConnectedError();
+        }
+        return watcher.request<T>(method, path, body);
+      });
+  }
+
 
   /** The plugin's message is queued and held, after the user stopped the agent's turn. */
   private async isHeld(agentId: string, messageId: string): Promise<boolean> {
@@ -935,5 +977,16 @@ class ConnectFailure extends Error {
   constructor(message: string, reported: boolean) {
     super(message);
     this.reported = reported;
+  }
+}
+
+/** A request to one review: method, path and JSON body; resolves to the response body. */
+export type ReviewRequest = <T = unknown>(method: string, path: string, body?: unknown) => Promise<T>;
+
+/** reviewFor's answer when the calling agent is not the one connected to a review's root. */
+export class NotConnectedError extends Error {
+  constructor(message = "Not connected to Review Relay") {
+    super(message);
+    this.name = "NotConnectedError";
   }
 }

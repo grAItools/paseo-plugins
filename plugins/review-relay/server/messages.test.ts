@@ -67,6 +67,10 @@ test("startMessage quotes the commands and states the rules and current state", 
   assert.ok(text.includes("You'll be told here when there are new comments"));
   assert.ok(text.includes("2 threads are waiting now."));
   assert.ok(text.includes("The overall comment is set."));
+  // The tools are named as the other way to answer, next to the command line.
+  assert.ok(text.includes("`review_relay_*` tools"));
+  assert.ok(text.includes("`review_relay_list_comments`"));
+  assert.ok(text.includes("`review_relay_reply`"));
 });
 
 test("startMessage leaves out the counts at zero and the overall sentence when unset", () => {
@@ -99,6 +103,10 @@ test("notificationMessage lists one line per thread with zero-based ranges", () 
   assert.ok(text.includes("comments reply ID"));
   assert.ok(text.includes("zero-based"));
   assert.ok(text.includes("a reply moves the whole thread"));
+  // The tools are named as the other way to answer, next to the command line.
+  assert.ok(text.includes("`review_relay_*` tools"));
+  assert.ok(text.includes("`review_relay_list_comments`"));
+  assert.ok(text.includes("`review_relay_reply`"));
 });
 
 test("notificationMessage collapses whitespace in excerpts", () => {

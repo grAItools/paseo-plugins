@@ -1,6 +1,6 @@
 // Finding the review-relay binary (plan: "The binary"; F5).
 import { execCommand } from "@getpaseo/plugin/server";
-import { access, readFile } from "node:fs/promises";
+import { access, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { BinaryLookup } from "./types.ts";
@@ -10,6 +10,8 @@ export interface FindBinaryOptions {
   settingPath: string;
   /** paseo-vscode's extensions.json. */
   extensionsJsonPath: string;
+  /** The plugin's download root: `<PASEO_HOME>/plugin-data/review-relay/bin`. */
+  downloadBinDir: string;
   /** The daemon's PATH. */
   envPath: string | undefined;
   platform: NodeJS.Platform;
@@ -38,10 +40,19 @@ interface ExtensionEntry {
   relativeLocation?: unknown;
 }
 
-/** `<home>/plugin-data/paseo-vscode/extensions/extensions.json`, home = $PASEO_HOME or ~/.paseo. */
+/** `$PASEO_HOME` when set, else `~/.paseo`: where the daemon keeps its data. */
+export function paseoHomeDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.PASEO_HOME && env.PASEO_HOME.length > 0 ? env.PASEO_HOME : path.join(homedir(), ".paseo");
+}
+
+/** `<home>/plugin-data/paseo-vscode/extensions/extensions.json`. */
 export function defaultExtensionsJsonPath(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.PASEO_HOME && env.PASEO_HOME.length > 0 ? env.PASEO_HOME : path.join(homedir(), ".paseo");
-  return path.join(home, "plugin-data", "paseo-vscode", "extensions", "extensions.json");
+  return path.join(paseoHomeDir(env), "plugin-data", "paseo-vscode", "extensions", "extensions.json");
+}
+
+/** `<home>/plugin-data/review-relay/bin`, where the plugin's downloads live. */
+export function defaultDownloadBinDir(env: NodeJS.ProcessEnv = process.env): string {
+  return path.join(paseoHomeDir(env), "plugin-data", "review-relay", "bin");
 }
 
 /** Go-style folder name in the VSIX: `linux-amd64`, `darwin-arm64`, `windows-amd64`, ... Null if unsupported. */
@@ -109,14 +120,32 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
+/** Version folders at or above MIN_VERSION under the plugin's download root, newest first, pin or not. */
+export async function downloadedCandidates(
+  binDir: string,
+  platform: NodeJS.Platform,
+  exe = platform === "win32" ? "review-relay.exe" : "review-relay",
+): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await readdir(binDir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((name) => /^\d+\.\d+\.\d+$/.test(name) && compareVersions(name, MIN_VERSION) >= 0)
+    .sort((a, b) => compareVersions(b, a))
+    .map((name) => path.join(binDir, name, exe));
+}
+
 /**
  * In order: the setting; the newest `statiolake.vscode-review-relay` entry of extensions.json,
- * then `<location>/bin/<goPlatformDir>/review-relay[.exe]`; `review-relay` on PATH.
- * The first candidate that exists and answers `version` wins, unless it is older than MIN_VERSION:
- * then the lookup fails.
+ * then `<location>/bin/<goPlatformDir>/review-relay[.exe]`; the newest downloaded version folder
+ * at or above MIN_VERSION; `review-relay` on PATH. The first candidate that exists and answers `version` wins, unless it is
+ * older than MIN_VERSION: then the lookup fails.
  */
 export async function findBinary(options: FindBinaryOptions): Promise<BinaryLookup> {
-  const { settingPath, extensionsJsonPath, envPath, platform, arch, runVersion } = options;
+  const { settingPath, extensionsJsonPath, downloadBinDir, envPath, platform, arch, runVersion } = options;
   const exe = platform === "win32" ? ".exe" : "";
   const failures: string[] = [];
 
@@ -139,7 +168,7 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
     if (parsed !== null && compareVersions(parsed, MIN_VERSION) < 0) {
       return {
         ok: false,
-        error: `review-relay ${parsed} at ${candidate} (${source}) is too old: this plugin needs ${MIN_VERSION} or newer. Update Review Relay, or point the binaryPath setting to a newer binary.`,
+        error: `review-relay ${parsed} at ${candidate} (${source}) is too old: this plugin needs ${MIN_VERSION} or newer, and the lookup stops at the first binary that runs. Update Review Relay, or point the binaryPath setting to a newer binary.`,
       };
     }
     return { ok: true, binary: { path: candidate, version } };
@@ -161,6 +190,11 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
     }
   }
 
+  for (const candidate of await downloadedCandidates(downloadBinDir, platform)) {
+    const result = await tryCandidate(candidate, "downloaded by the plugin");
+    if (result) return result;
+  }
+
   const pathDirs = (envPath ?? "").split(path.delimiter).filter((dir) => dir.length > 0);
   for (const dir of pathDirs) {
     const candidate = path.join(dir, `review-relay${exe}`);
@@ -171,8 +205,10 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
   const looked: string[] = [];
   if (configured.length > 0) looked.push(`the configured binaryPath setting (${configured})`);
   looked.push(`the paseo-vscode extension (${extensionsJsonPath})`);
+  looked.push(`the plugin's downloads (${downloadBinDir})`);
   looked.push(`PATH (${envPath ?? "unset"})`);
   let error = `review-relay binary not found. Looked at ${looked.join(", ")}.`;
+  error += ` You can download Review Relay with /review-relay install, or with the button in this plugin's settings.`;
   if (configured.length > 0) {
     error += ` The configured path did not work: ${configured}.`;
   }
@@ -182,8 +218,8 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
   return { ok: false, error };
 }
 
-/** Runs `<path> version` with execCommand (5 s timeout) and returns trimmed stdout. */
-export async function runVersionDefault(binaryPath: string): Promise<string> {
-  const result = await execCommand(binaryPath, ["version"], { timeout: 5_000 });
+/** Runs `<path> version` with execCommand and returns trimmed stdout. */
+export async function runVersionDefault(binaryPath: string, timeoutMs = 5_000): Promise<string> {
+  const result = await execCommand(binaryPath, ["version"], { timeout: timeoutMs });
   return result.stdout.trim();
 }

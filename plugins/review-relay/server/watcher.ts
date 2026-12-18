@@ -42,10 +42,8 @@ export interface WatcherOptions {
   checkPaths?: (root: string, binaryPath: string) => string | null;
 }
 
-export interface Watcher extends WatcherPort {
-  /** One JSON-lines request over attach. GETs alone get one retry. */
-  request<T = unknown>(method: string, path: string, body?: unknown): Promise<T>;
-}
+/** The port startWatcher returns: WatcherPort, whose `request` is the generic attach request. */
+export type Watcher = WatcherPort;
 
 interface ReadyWaiter {
   resolve(): void;
@@ -417,8 +415,15 @@ export function startWatcher(root: string, initialBinaryPath: string, options: W
       settleSuccess(request, value.body);
       return;
     }
-    const body = value.body as { message?: unknown } | undefined;
-    const detail = typeof body?.message === "string" && body.message.length > 0 ? `: ${body.message}` : "";
+    const body = value.body as { error?: unknown; message?: unknown } | undefined;
+    // The review server writes its error text as {"error": …}; "message" is the fallback.
+    const detailText =
+      typeof body?.error === "string" && body.error.length > 0
+        ? body.error
+        : typeof body?.message === "string" && body.message.length > 0
+          ? body.message
+          : undefined;
+    const detail = detailText === undefined ? "" : `: ${detailText}`;
     failAttempt(
       request,
       `${request.method} ${request.path} failed with HTTP ${httpStatus}${detail}`,

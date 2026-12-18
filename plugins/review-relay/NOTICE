@@ -1,6 +1,10 @@
 review-relay (Paseo plugin)
 Copyright (c) 2026, grAItools. BSD-3-Clause, see the LICENSE file at the root of the repository.
 
+With the user's explicit consent (`/review-relay install` or the button in this plugin's settings), the plugin can
+download the unmodified review-relay binary from its GitHub releases at
+https://github.com/statiolake/review-relay, pinned by the SHA-256 hashes in server/pin.ts.
+
 The rules in the messages this plugin sends to agents (server/messages.ts) are adapted from
 Review Relay's agent instructions, internal/server/instructions.go in
 https://github.com/statiolake/review-relay, under this license:

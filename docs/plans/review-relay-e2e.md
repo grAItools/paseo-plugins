@@ -1,6 +1,6 @@
 # Review Relay: end-to-end tests without UI actions
 
-Status: draft, revision 4, approved by review round 3 (findings at the end). Nothing here is built or run yet; building waits for the user.
+Status: revision 4, approved by review round 3 (findings at the end). Built; extended for 0.2 (download and agent tools).
 
 ## Goal
 
@@ -42,7 +42,7 @@ Each claim is marked **[measured]** (read from help text, type files or files on
 
 The test is a script, `plugins/review-relay/e2e/run.mjs`, run by hand and never in CI. It creates one temporary root `T` (`mkdtemp`) and puts everything in it:
 
-- `T/home`: the Paseo home, with a `config.json` listening on `127.0.0.1:<free port>`, relay off, MCP injection off, and only review-relay installed (from the working tree, through `paseo plugin install <dir> --home T/home`, or by writing `plugins.review-relay` in the config [assumed: which one works]);
+- `T/home`: the Paseo home, with a `config.json` listening on `127.0.0.1:<free port>`, relay off, Paseo tools on with every built-in group off (0.2, for the plugin's tools), and only review-relay installed (from the working tree, through `paseo plugin install <dir> --home T/home`, or by writing `plugins.review-relay` in the config [assumed: which one works]);
 - `T/tmp` and `T/config`: `TMPDIR` and `XDG_CONFIG_HOME`. The daemon gets them together with `PASEO_HOME=T/home`, and so does every test agent, through the `env` of its creation, so the plugin, the watcher, the viewer and an agent's own `review-relay` calls all use only these;
 - `T/repo`: a git repository with one commit. This is the agents' working directory and the review root.
 
@@ -72,6 +72,7 @@ Rules the script follows:
    - find what step 4 needs to order events: how the test daemon's log shows the plugin's metadata write and its send request for an agent (the live log shows `session: agent.metadata.update.request` with the agent id and `clientId: plugin:review-relay`; the send request is not yet seen), ideally with the `messageId`. If no send request can be identified, step 4 reports the closed-agent result as "inconclusive" rather than guess;
    - choose the provider: the cheapest that works in a fresh home. Claude Haiku at low effort if the in-house ones have no login.
    - If the daemon can't run beside the user's, or the client can't connect, stop and report: the plan falls back to layer 1 below on the live daemon, which needs the user's go-ahead.
+   - Download (0.2): the daemon gets `REVIEW_RELAY_DOWNLOAD_BASE_URL` pointing at a `node:http` server on 127.0.0.1, which serves the pinned release archive for this platform, fetched from GitHub at the start of the run. First it serves a copy with one byte changed: `review.install` must fail on the checksum mismatch, name the local URL, and leave the plugin's bin folder empty. Then the real archive: `review.install` must install into `T/home/plugin-data/review-relay/bin/<pinned version>/`, and that binary must report the pinned version. If GitHub can't be reached, both checks are inconclusive.
 1. **Commands.** In the test daemon, with agent A:
    - `review.usage` with "bogus": an "Unknown argument" row;
    - `review.send-now` before connecting: a "Not connected" row;
@@ -80,13 +81,15 @@ Rules the script follows:
    - `review.send-now` with nothing waiting: "Nothing waiting to send";
    - `review.disconnect`: "Disconnected", and the agent's `reviewRelay` metadata cleared;
    - `review.viewer`: a URL on 127.0.0.1 that answers HTTP 200.
+   - Agent tools (0.2): after `off`, A keeps the tools until it reopens (disconnect doesn't reload); a prompt to call `review_relay_list_comments` must get the not-connected refusal.
 2. **Comments.** Reconnect A. Every wait polls state against a monotonic deadline; none expects an exact time.
    - Batching: post two human comments 4 seconds apart; expect exactly one message with both, no earlier than the quiet time after the second and before a deadline.
    - Merging: first make A busy, so that message stays queued: send A a prompt that runs `sleep 120` (a busy turn queues plugin messages, as measured live). Poll until the plugin's item is in A's queue, post a third comment, and assert one replacement message listing all three and exactly one queue item. Then interrupt A's turn.
    - Held after Stop: A at a permission prompt, a comment queued, then its turn cancelled, so Paseo holds the queue. After the quiet time nothing has been delivered and `review.status` says `held`. A new comment then delivers the held thread in exactly one message, with the new one. Held again, Send now delivers it in exactly one message, and nothing is held afterwards.
+   - Agent tools (0.2): the start message names the `review_relay_*` tools, and the batched message names them as well as the command line. In manual mode, post two human comments, then send one prompt asking A to answer the first with `review_relay_reply` and resolve the second with `review_relay_resolve`: the reply must land in the review as A's (`author: "Agent"`, `source: "agent"`), the second thread must be resolved, A must use the tools and not the shell, and neither thread may send a notification.
    - "Send now" during the quiet time sends at once.
    - Manual mode, written through the settings document as in step 0: nothing is sent until `review.send-now`.
-3. **Archived agent.** Archive A and post a comment. Expect no message, no row and `archivedAt` unchanged. The thread waits: connect agent B and expect the start message to list it.
+3. **Archived agent.** Post a comment, then archive A within the quiet time. Expect no message, no row and `archivedAt` unchanged. (Until 0.2 the comment came after the archive. One run then found the review gone, most likely a race: the plugin stops `review-relay attach` when no agent of the root is connected, and nothing holds the review in the test, where VS Code does in real use.) The thread waits: connect agent B and expect the start message to list it.
 4. **Restart and the closed agent.** This step uses its own review, so earlier unanswered threads can't interfere: a second repository `T/repo2` and an agent C created there with the test `env`.
    - Baseline: connect C, wait for its start message to be delivered and its turn to end, and check through `review.status` that nothing waits. C is idle.
    - Stop the test daemon and start it again.

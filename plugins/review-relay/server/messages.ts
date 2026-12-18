@@ -34,7 +34,8 @@ export function startMessage(input: StartMessageInput): string {
   return [
     `Review Relay: I'm reviewing this workspace. Run \`${listCommand}\`. Read the overall comment, then answer every ` +
       `thread whose last comment is from a human: check the code, change it if the comment asks for it, then reply ` +
-      `with \`${replyCommand}\`.`,
+      `with \`${replyCommand}\`. If you have the \`review_relay_*\` tools, use those instead: ` +
+      "`review_relay_list_comments` lists the threads and `review_relay_reply` answers one.",
     "`line` is zero-based, as `comments list` shows it. A reply moves the whole thread to the location you give, " +
       "so choose the current one. Don't reply to resolved threads, and don't resolve or delete threads unless I " +
       "ask. You'll be told here when there are new comments.",
@@ -60,7 +61,8 @@ export function notificationMessage(input: NotificationMessageInput): string {
   if (input.overallChanged) lines.push("The overall comment changed.");
   lines.push(
     `Run \`${listCommand}\` to see them. Reply with \`${replyCommand}\`, where ID is the thread id; lines are ` +
-      "zero-based; a reply moves the whole thread.",
+      "zero-based; a reply moves the whole thread. If you have the `review_relay_*` tools, use those instead: " +
+      "`review_relay_list_comments` lists the threads and `review_relay_reply` answers one.",
   );
   return lines.join("\n");
 }

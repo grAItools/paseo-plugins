@@ -8,6 +8,7 @@ import {
   connectRpc,
   disconnectRpc,
   helloRpc,
+  installRpc,
   sendNowRpc,
   TIMELINE_KIND,
   TIMELINE_VERSION,
@@ -25,8 +26,8 @@ export default function contribute(client: PluginClientContext) {
     client.addSlashCommand({
       name: "review-relay",
       description:
-        "Connect this agent to Review Relay. off disconnects, send sends now, view opens the branch's review (view files: every file)",
-      argumentHint: "[off|send|view [files]]",
+        "Connect this agent to Review Relay. off disconnects, send sends now, install downloads the pinned binary, view opens the branch's review (view files: every file)",
+      argumentHint: "[off|send|install|view [files]]",
       context: "agent",
       onSubmit({ agent, workspace, rpc, openScreen, args }) {
         // The server answers each of these with a plugin row in the chat, so the command needs no UI.
@@ -35,6 +36,7 @@ export default function contribute(client: PluginClientContext) {
         if (command.kind === "connect") void rpc(connectRpc, { agentId }).catch(() => undefined);
         else if (command.kind === "disconnect") void rpc(disconnectRpc, { agentId }).catch(() => undefined);
         else if (command.kind === "send") void rpc(sendNowRpc, { agentId }).catch(() => undefined);
+        else if (command.kind === "install") void rpc(installRpc, { agentId }).catch(() => undefined);
         else if (command.kind === "view") {
           void rpc(viewerRpc, { agentId, kind: command.view })
             .then((result): Record<string, string> =>
