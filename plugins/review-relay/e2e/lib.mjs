@@ -236,8 +236,7 @@ export class TestEnv {
     if (forget) this.daemon = null;
   }
 
-  /** Stops everything this test started, then deletes T. Returns the pids left, if any. */
-  /** Stops everything the test started; removes T unless `keep` (or a process is left). */
+  /** Stops everything the test started; removes T unless `keep` or a process is left. Returns the pids left. */
   async cleanup({ keep = false } = {}) {
     // Snapshot first, even if the daemon already exited: cwd and PASEO_HOME still find orphans.
     this.snapshot();

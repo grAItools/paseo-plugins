@@ -6,9 +6,8 @@ Status: revision 4, approved by review round 3 (findings at the end). Built; ext
 
 Test the review-relay plugin end to end without the user clicking or typing in the Paseo app. In scope:
 
-- the commands (`/review-relay`, `send`, `off`, `view`, an unknown argument);
-- batching, merging and "Send now";
-- manual mode;
+- the commands (`/review-relay`, `review`, `submit`, `off`, `view`, an unknown argument);
+- Immediate sending, Review mode and submit, merging;
 - a daemon restart;
 - an archived agent;
 - a closed agent reopened by a message, which two manual attempts could not show.
@@ -178,7 +177,7 @@ its own home and port, with `features.webUi.enabled` in its `config.json`, so th
 the daemon's own address. One Claude Haiku agent is connected.
 
 It drives that app in headless Firefox over WebDriver BiDi (`e2e/browser.mjs`: Firefox's own `--remote-debugging-port`,
-the `ws` package already in `node_modules`, no browser download, no Playwright). Its 12 checks, in order:
+the `ws` package already in `node_modules`, no browser download, no Playwright). Its 13 checks, in order:
 
 - the app asks to allow the plugin, and the test allows it;
 - the pill shows `Review · 0 waiting` and its label isn't cut;
@@ -187,9 +186,10 @@ the `ws` package already in `node_modules`, no browser download, no Playwright).
 - pressing Review gives `Review · 0 pending` and the server reports Review mode;
 - a comment posted then is held (`Review · 1 pending`, "Submit review (1)", nothing sent);
 - Submit review sends it and returns to Immediate;
+- pressing Immediate with a held comment submits it;
 - Disconnect removes the pill.
 
-It passed 12/12. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares `run.mjs`'s lock, so the two never
+It passed 13/13. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares `run.mjs`'s lock, so the two never
 run at once. On failure it keeps the test folder with screenshots in its `ui/` subfolder. Exit codes: 0 all passed,
 1 a failure or a process left running, 3 another run active.
 

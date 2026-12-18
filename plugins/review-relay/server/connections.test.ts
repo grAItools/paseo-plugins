@@ -25,7 +25,6 @@ async function flush(): Promise<void> {
 interface Timer {
   at: number;
   fn: () => void;
-  interval?: number;
 }
 
 class FakeClock implements Clock {
@@ -47,24 +46,6 @@ class FakeClock implements Clock {
     this.timers.delete(handle as number);
   }
 
-  setInterval(fn: () => void, ms: number): unknown {
-    const id = ++this.sequence;
-    this.timers.set(id, { at: this.time + ms, fn, interval: ms });
-    return id;
-  }
-
-  clearInterval(handle: unknown): void {
-    this.timers.delete(handle as number);
-  }
-
-  get timeoutCount(): number {
-    return [...this.timers.values()].filter((timer) => timer.interval === undefined).length;
-  }
-
-  get intervalCount(): number {
-    return [...this.timers.values()].filter((timer) => timer.interval !== undefined).length;
-  }
-
   get timerCount(): number {
     return this.timers.size;
   }
@@ -79,8 +60,7 @@ class FakeClock implements Clock {
       if (!due) break;
       const [id, timer] = due;
       this.time = timer.at;
-      if (timer.interval === undefined) this.timers.delete(id);
-      else timer.at += timer.interval;
+      this.timers.delete(id);
       timer.fn();
       await flush();
     }
@@ -462,7 +442,7 @@ test("a held message is withdrawn before its replacement is sent, so it isn't de
   assert.match(record.sends.at(-1)!.text, /body c2/);
 });
 
-test("Send now delivers a held message once", async (t) => {
+test("Submit delivers a held message once", async (t) => {
   const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
   t.after(() => cleanup(h));
   const record = h.agents.records.get("a")!;
@@ -476,7 +456,7 @@ test("Send now delivers a held message once", async (t) => {
   assert.equal((await c.status("a")).held, undefined);
 });
 
-test("the timers leave a held message alone", async (t) => {
+test("nothing releases a held message on its own", async (t) => {
   const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
   t.after(() => cleanup(h));
   const record = h.agents.records.get("a")!;
@@ -527,7 +507,7 @@ test("a stop between withdrawing a held message and sending sends its threads ag
   assert.deepEqual(record.released, []);
 });
 
-test("Send now with nothing waiting drops a held message that is out of date", async (t) => {
+test("Submit with nothing waiting drops an out-of-date held message", async (t) => {
   const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
   t.after(() => cleanup(h));
   const record = h.agents.records.get("a")!;
@@ -542,7 +522,7 @@ test("Send now with nothing waiting drops a held message that is out of date", a
   assert.equal(record.rows.at(-1)!.text, "Nothing waiting to send");
 });
 
-test("the timers don't drop a held message, even with nothing waiting", async (t) => {
+test("a state event with nothing waiting keeps a held message", async (t) => {
   const { h } = await connectedHarness({ overall: "", comments: [comment("c1")] });
   t.after(() => cleanup(h));
   const record = h.agents.records.get("a")!;

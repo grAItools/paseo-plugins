@@ -38,7 +38,7 @@ interface RootConnection {
 interface AgentConnection {
   root: string;
   workspaceId: string | null;
-  /** A send, a decision or the restore failed: the pill offers Retry, which is a submit. */
+  /** A send, a decision or the restore failed: the pill offers Retry, or Submit review in Review mode. */
   needsResend: boolean;
   /** One error row per run of failures. */
   failing: boolean;
@@ -805,8 +805,7 @@ export class Connections {
         stored.pending !== undefined &&
         stored.pending.keys.some((key) => waitingKeys.has(key)) &&
         (await this.isHeld(agentId, stored.pending.messageId));
-      // An overall change alone waits for the next message or a submit: the comment box saves at
-      // each pause in typing.
+      // An overall change alone waits for the next message or a submit.
       const shouldSend = keys.length > 0 || (sendAll && (next.overallChanged || heldStillWaiting));
       if (!shouldSend) {
         let state = stored;

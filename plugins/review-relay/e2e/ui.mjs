@@ -12,7 +12,6 @@ import { PLUGIN_DIR, REVIEW_RELAY_BINARY, TestEnv, sleep, until } from "./lib.mj
 
 const MODEL = { provider: "claude", model: "claude-haiku-5-5", modeId: "bypassPermissions" };
 const NEW_COMMENTS = "Review Relay: new comments";
-const PILL_MAX = 18; // characters the pill shows before cutting its label (pill-labels.ts)
 
 const results = [];
 function check(step, condition, evidence) {
