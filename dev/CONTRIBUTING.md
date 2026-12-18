@@ -80,7 +80,8 @@ nothing. Every package in `package-lock.json` is a dev dependency, used for type
   They are reviewed and merged like any other pull request, never automatically. A dependency update needs no
   changelog entry or release unless it changes what a plugin does.
 - Dependabot leaves `@getpaseo/*`, `react` and `react-native` alone. Each plugin's SDK version matches the Paseo version
-  in its `requirements.paseo`; move them together, by hand.
+  in its `requirements.paseo`; move them together, by hand. It also offers no major updates of `@types/node`, which
+  follows the Node version in Prerequisites, or of TypeScript, which gets a pull request of its own.
 - The `audit` workflow runs `npm run audit:check` on pushes to `main`, every Monday, and on pull requests that change a
   `package.json`, the lock file or the allowlist. It fails on any advisory that
   [dev/audit-allowlist.json](audit-allowlist.json) does not list, or lists past its `reviewBy` date. To triage an
