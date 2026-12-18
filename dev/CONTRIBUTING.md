@@ -90,12 +90,12 @@ nothing. Every package in `package-lock.json` is a dev dependency, used for type
 
 ## Workflows
 
-The `workflows` workflow runs [actionlint](https://github.com/rhysd/actionlint) and
-[zizmor](https://docs.zizmor.sh/) on pull requests and pushes to `main` that change `.github/`. It is not a required
-check, because it runs only for those changes; a pull request that changes `.github/` should not be merged while it
-fails. Dependabot updates the actions it uses, but not the actionlint and zizmor versions and the actionlint hash pinned
-in the workflow, which are bumped by hand. Pin every action by its full commit SHA, with the version in a comment, and
-check out with `persist-credentials: false`.
+The `workflows` workflow runs [actionlint](https://github.com/rhysd/actionlint) and [zizmor](https://docs.zizmor.sh/) on
+pull requests and pushes to `main` that change `.github/`. It is not a required check, because it runs only for those
+changes; a pull request that changes `.github/` should not be merged while it fails. Dependabot updates the actions it
+uses, but not actionlint and zizmor: both are release binaries pinned in the workflow by version and SHA-256, and are
+bumped by hand. Pin every action by its full commit SHA, with the version in a comment, and check out with
+`persist-credentials: false`.
 
 ## Security
 

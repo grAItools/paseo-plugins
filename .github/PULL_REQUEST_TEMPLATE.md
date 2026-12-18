@@ -1,6 +1,6 @@
 <!--
-Title: a Conventional Commit, with the plugin ID as the scope, for example `fix(review-relay): …`.
-See dev/CONTRIBUTING.md.
+Title: a Conventional Commit. Use the plugin ID as the scope, for example `fix(review-relay): …`, and no scope for a
+repository-wide change, for example `ci: …`. See dev/CONTRIBUTING.md.
 -->
 
 ## What and why
