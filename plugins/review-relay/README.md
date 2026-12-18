@@ -78,8 +78,8 @@ find the same review. The popover shows the daemon's value.
 ## What it touches
 
 For each connected root it runs `review-relay attach` on the daemon machine and reads the review through it. It stores
-the threads it has already sent in the agent's metadata in Paseo (`reviewRelay`). It writes nothing to the review
-itself and sends nothing elsewhere. Archived agents and workspaces are never written to. `/review-relay view` starts a
+the threads it has already sent in the agent's metadata in Paseo (`reviewRelay`). It writes to the review only through
+a connected agent's `review_relay_*` tools, as that agent, and sends nothing elsewhere. Archived agents and workspaces are never written to. `/review-relay view` starts a
 `review-relay --no-window` viewer per root and view, listening on 127.0.0.1 only; viewers run until the plugin stops.
 
 ## Develop

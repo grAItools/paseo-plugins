@@ -338,7 +338,11 @@ test("the version runner is given the installer's deadline", async () => {
 
 test("a download that stalls is cut off by the overall deadline", async () => {
   await withTempHome(async (home) => {
+    let closed = false;
     const server = http.createServer((_request, response) => {
+      response.on("close", () => {
+        closed = true;
+      });
       response.writeHead(200, { "content-type": "application/octet-stream" });
       response.write(Buffer.alloc(16)); // then nothing more
     });
@@ -349,6 +353,9 @@ test("a download that stalls is cut off by the overall deadline", async () => {
         installPinned(deps(home, `http://127.0.0.1:${port}`, { downloadTimeoutMs: 200 })),
         /failed: timed out after 0\.2 s/,
       );
+      // The installer aborted the request: the server sees the connection close by itself.
+      for (let i = 0; i < 50 && !closed; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(closed, true, "the request was aborted");
       assert.deepEqual(await readdir(binDir(home)).catch(() => []), []);
     } finally {
       server.closeAllConnections();
@@ -387,7 +394,7 @@ test("a downloaded folder of another version does not stop the pin from being in
       assert.equal(result.version, PIN.version);
       assert.equal(result.path, path.join(binDir(home), PIN.version, "review-relay"));
       assert.equal(served.requests, 1);
-      // The older folder is still there: a download replaces nothing.
+      // The older folder is still there: an install leaves other versions alone.
       assert.ok((await readdir(binDir(home))).includes(older));
     });
   });

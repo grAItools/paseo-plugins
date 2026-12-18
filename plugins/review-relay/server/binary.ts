@@ -140,8 +140,8 @@ export async function downloadedCandidates(
 
 /**
  * In order: the setting; the newest `statiolake.vscode-review-relay` entry of extensions.json,
- * then `<location>/bin/<goPlatformDir>/review-relay[.exe]`; the newest downloaded version folder;
- * `review-relay` on PATH. The first candidate that exists and answers `version` wins, unless it is
+ * then `<location>/bin/<goPlatformDir>/review-relay[.exe]`; the newest downloaded version folder
+ * at or above MIN_VERSION; `review-relay` on PATH. The first candidate that exists and answers `version` wins, unless it is
  * older than MIN_VERSION: then the lookup fails.
  */
 export async function findBinary(options: FindBinaryOptions): Promise<BinaryLookup> {
@@ -168,7 +168,7 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
     if (parsed !== null && compareVersions(parsed, MIN_VERSION) < 0) {
       return {
         ok: false,
-        error: `review-relay ${parsed} at ${candidate} (${source}) is too old: this plugin needs ${MIN_VERSION} or newer, and later candidates such as a download are not tried. Update Review Relay, or point the binaryPath setting to a newer binary.`,
+        error: `review-relay ${parsed} at ${candidate} (${source}) is too old: this plugin needs ${MIN_VERSION} or newer, and the lookup stops at the first binary that runs. Update Review Relay, or point the binaryPath setting to a newer binary.`,
       };
     }
     return { ok: true, binary: { path: candidate, version } };

@@ -316,7 +316,7 @@ The end-to-end test already posts comments as `source:"human"` through the revie
 
 Built by two delegated agents in worktrees, each diff reviewed against this plan, then merged into `review-relay-0.2`.
 
-**Agent tools** as designed in section 2: five `review_relay_*` tools, attached in `agent.open.before` to interactive sessions with tools and stored Review Relay state; `ensureRestored` before every check; writes always as the agent; reload on connect only when the agent is idle with no background work. Known limitation: the idle check and the reload are two calls, so a turn the user starts between them is interrupted; Paseo has no atomic form.
+**Agent tools** as designed in section 2: five `review_relay_*` tools, attached in `agent.open.before` to interactive sessions with tools and stored Review Relay state; `ensureRestored` before every check; writes always as the agent; reload on connect only when the agent is idle with no background work. Known limitation: the idle check and the reload are two calls, so a turn the user starts between them is interrupted; `reload()` in the 0.21.3 SDK has no only-if-idle option.
 
 **Binary download** as designed in section 3, with these differences:
 - The release archives are GNU tar (magic `ustar␠␠\0`), not POSIX ustar. The first reader accepted only POSIX and refused the real archive; its unit tests built POSIX archives by hand, so only the end-to-end run, which serves the real release, found it. The reader now accepts both, and a unit test builds its archive with `tar --format=gnu`.
@@ -329,9 +329,9 @@ Built by two delegated agents in worktrees, each diff reviewed against this plan
 
 **The other five archives:** the installer, with a stub version run, verified and extracted the real 0.12.0 archives of linux-arm64, darwin-amd64, darwin-arm64, windows-amd64 and windows-arm64 (the last two as `review-relay.exe`). Only the linux-amd64 binary was executed. This was a scratch run, not a committed test.
 
-**Test results, 2026-12-18, after the PR review fixes:** typecheck clean; 190 unit tests, 189 pass and 1 skipped (the opt-in real-binary test); end-to-end 41 of 41, nothing left running. Two earlier end-to-end runs failed: one on the GNU tar reader above, one in the test's archive step, most likely a race, now avoided (see [review-relay-e2e.md](review-relay-e2e.md), step 3).
+**Test results, 2026-12-18, after the PR review fixes:** typecheck clean; 190 unit tests, 189 pass and 1 skipped (the opt-in real-binary test); end-to-end 42 of 42, nothing left running. Two earlier end-to-end runs failed: one on the GNU tar reader above, one in the test's archive step, most likely a race, now avoided (see [review-relay-e2e.md](review-relay-e2e.md), step 3).
 
-**End-to-end checks added** (see [review-relay-e2e.md](review-relay-e2e.md)): the start message and the batched message name the tools; in one turn the agent replies with `review_relay_reply` (the reply lands as the agent's) and resolves a thread with `review_relay_resolve`, with no shell call and no notification for either thread; a download with a wrong checksum installs nothing; the real pinned release installs into the test home and runs. The refusal of an unconnected agent is covered by unit tests only, since such an agent never gets the tools.
+**End-to-end checks added** (see [review-relay-e2e.md](review-relay-e2e.md)): after `off`, the agent still has the tools until it reopens, and a call is refused; the start message and the batched message name the tools; in one turn the agent replies with `review_relay_reply` (the reply lands as the agent's) and resolves a thread with `review_relay_resolve`, with no shell call and no notification for either thread; a download with a wrong checksum installs nothing; the real pinned release installs into the test home and runs.
 
 ## Review log
 

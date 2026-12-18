@@ -141,13 +141,13 @@ async function reviewComments(root) {
   const res = await fetchTimeout(`${endpoint(root)}/v1/comments`);
   return (await res.json()).comments ?? [];
 }
-/** Sends a prompt, waits for the turn, and returns the names of the tools it called. */
+/** Sends a prompt, waits for the turn, and returns the names of the tools it called and its timeline entries as JSON. */
 async function turn(id, text) {
   const from = ((await c.fetchAgentTimeline(id))?.entries ?? []).length;
   await c.sendAgentMessage(id, text);
   await until(`turn of ${id.slice(0, 8)}`, async () => (await status(id)) === "idle" && ((await c.fetchAgentTimeline(id))?.entries ?? []).length > from + 1, 240_000, 1500);
   const entries = ((await c.fetchAgentTimeline(id))?.entries ?? []).slice(from);
-  return { calls: entries.filter((e) => e?.item?.type === "tool_call").map((e) => String(e.item.name ?? "")) };
+  return { calls: entries.filter((e) => e?.item?.type === "tool_call").map((e) => String(e.item.name ?? "")), text: JSON.stringify(entries) };
 }
 
 /** Daemon log lines (all rotated files of the test home), parsed. */
@@ -315,6 +315,11 @@ async function main() {
     return rec && !rec.metadata?.reviewRelay;
   }, 15_000).catch(() => false);
   check("1 off clears the agent's metadata", metadataCleared);
+  // Disconnect doesn't reload, so A still has the tools until its next reopen: a call is refused.
+  await idle(a);
+  const refused = await turn(a, `Call the review_relay_list_comments tool once and report its result. Don't run any shell command. ${ONE_LINE}`);
+  check("1 a tool call after off is refused", refused.calls.some((name) => name.endsWith("review_relay_list_comments")) &&
+    refused.text.includes("ask the user to run /review-relay"), refused.calls.join(", "));
   env.snapshot();
 
   // Step 2: comments.
