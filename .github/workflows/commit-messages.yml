@@ -1,0 +1,38 @@
+# Checks that pull request titles and commit subjects follow Conventional Commits (see dev/CONTRIBUTING.md).
+name: Commit messages
+
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: commit-messages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conventional-commits:
+    name: conventional commits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check PR title and commit subjects
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9._/-]+\))?!?: [^ ]'
+          status=0
+          while IFS= read -r subject; do
+            if ! grep -Eq "$pattern" <<<"$subject"; then
+              echo "::error::Not a Conventional Commit: $subject"
+              status=1
+            fi
+          done < <(printf '%s\n' "$PR_TITLE"; git log --no-merges --format=%s "$BASE_SHA..$HEAD_SHA")
+          exit "$status"
