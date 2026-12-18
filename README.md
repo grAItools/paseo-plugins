@@ -18,9 +18,9 @@ paseo plugin update <id> --ref <id>-v<version>
 
 A plain `paseo plugin update <id>` follows the latest commit on `main`, whichever plugin that commit changed.
 
+Before 2026-12-02 this repository was `paseo-claude-enhancements`, with that plugin at its root. An install from then
+cannot update past the move: remove it, which deletes its settings, and install it again from the new source.
+
 ## Contributing
 
 See [dev/CONTRIBUTING.md](dev/CONTRIBUTING.md) for setup, checks, adding plugins, commit messages, and releases.
-
-Before 2026-12-02 this repository was `paseo-claude-enhancements`, with that plugin at its root. An install from then
-cannot update past the move: remove it, which deletes its settings, and install it again from the new source.
