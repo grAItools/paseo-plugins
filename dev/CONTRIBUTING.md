@@ -46,6 +46,15 @@ Review Relay's daemon and UI end-to-end tests run by hand, not as part of `npm t
 instructions](../plugins/review-relay/README.md#end-to-end-test). Run them before each Review Relay release and after
 each Paseo update: they are the checks most likely to catch a change in Paseo that the unit tests cannot see.
 
+## Versions and changelogs
+
+Each plugin's version in `plugins/<id>/package.json` is its only version authority. Versions use Semantic Versioning,
+and plugins release independently. While a plugin is at 0.x, a minor release adds features and may change behaviour or
+settings, or raise the minimum Paseo version; the changelog says so. A patch release contains fixes only.
+
+Each pull request that changes a plugin's behaviour adds a line under `Unreleased` in `plugins/<id>/CHANGELOG.md`.
+Repository-only changes need no entry.
+
 ## Commit messages
 
 Commit subjects and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
@@ -73,8 +82,9 @@ Earlier history is not rewritten. Pull requests are squash-merged, so the pull r
 Each plugin is released on its own:
 
 1. Raise `version` in the plugin's `package.json`, and run `npm install` at the root so `package-lock.json` follows.
-2. Run `npm run typecheck` and `npm test`. For review-relay, also run its [end-to-end
+2. Move the plugin's `Unreleased` changelog entries into a dated section for the new version.
+3. Run `npm run typecheck` and `npm test`. For review-relay, also run its [end-to-end
    test](../plugins/review-relay/README.md#end-to-end-test).
-3. Open a pull request; it is squash-merged.
-4. Tag the merge commit with an annotated tag `<id>-v<version>` and push the tag. Never move a pushed tag. There are no
+4. Open a pull request; it is squash-merged.
+5. Tag the merge commit with an annotated tag `<id>-v<version>` and push the tag. Never move a pushed tag. There are no
    GitHub releases.
