@@ -41,10 +41,11 @@ A plugin with runtime dependencies needs a `build` step in its `paseo-plugin.jso
 ## Add a plugin
 
 1. Create it with `paseo plugin init plugins/<id>`.
-2. Replace its `tsconfig.json` with one like the other plugins', which extends `../../tsconfig.base.json`, and give its
-   `package.json` the `typecheck` and `test` scripts.
-3. Run `npm install` at the root and commit `package-lock.json`; `npm ci` fails without it.
-4. Add the plugin to the table in the root `README.md`.
+2. Replace its `tsconfig.json` with one like the other plugins', which extends `../../tsconfig.base.json`. In its
+   `package.json`, set `"private": true` and the root's `license`, and add the `typecheck` and `test` scripts.
+3. Add a `CHANGELOG.md` like the other plugins', with an `Unreleased` section and a dated section for its first version.
+4. Run `npm install` at the root and commit `package-lock.json`; `npm ci` fails without it.
+5. Add the plugin to the table in the root `README.md`, and run `npm run check`.
 
 ## Review Relay end-to-end tests
 
