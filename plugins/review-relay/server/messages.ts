@@ -61,8 +61,8 @@ export function notificationMessage(input: NotificationMessageInput): string {
   if (input.overallChanged) lines.push("The overall comment changed.");
   lines.push(
     `Run \`${listCommand}\` to see them. Reply with \`${replyCommand}\`, where ID is the thread id; lines are ` +
-      "zero-based; a reply moves the whole thread. If you have the `review_relay_*` tools, use " +
-      "`review_relay_list_comments` to list them and `review_relay_reply` to reply instead.",
+      "zero-based; a reply moves the whole thread. If you have the `review_relay_*` tools, use those instead: " +
+      "`review_relay_list_comments` lists the threads and `review_relay_reply` answers one.",
   );
   return lines.join("\n");
 }

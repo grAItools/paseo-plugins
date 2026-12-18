@@ -98,7 +98,7 @@ function DownloadSection() {
       <SettingsCard>
         <SettingsAction
           label="Download Review Relay"
-          hint={`Downloads Review Relay ${version} from ${source}, checks it against the SHA-256 hashes pinned in the plugin's source, and installs it under the plugin's data folder. Nothing is downloaded without this press.`}
+          hint={`Downloads the pinned Review Relay release from ${source}, checks it against the SHA-256 hash pinned in the plugin's source, and installs it under the plugin's data folder. Nothing downloads until you press this button.`}
           actionLabel={label}
           disabled={install.isPending}
           onPress={() => install.mutate()}

@@ -198,8 +198,6 @@ export class Connections {
         this.syncRetryInterval();
         // A metadata change does not rerun agent.open.before, so the session is reloaded to attach
         // the review_relay_* tools, after the connected state is stored and before the start message.
-        // Only an idle agent with no background work is reloaded: a reload interrupts a running turn
-        // and kills background shells.
         try {
           if (await this.deps.agents.reloadIfIdle(agentId)) {
             this.deps.log(`reloaded ${agentId} so the review_relay_* tools attach before the start message`);
@@ -377,22 +375,27 @@ export class Connections {
   }
 
   /**
-   * One request to the review the agent is connected to, for the agent tools (tools.ts). Awaits the
-   * scan, then runs on the root's chain so a call made while restore is still starting the watcher
-   * waits for it instead of being refused. Throws NotConnectedError unless the agent is the one
-   * connected to its root and the watcher exists.
+   * The review the agent is connected to now, for the agent tools (tools.ts): every request goes to
+   * that root, so a tool's read and its write cannot land in two reviews. Awaits the scan; each
+   * request runs on the root's chain, so one made while restore is still starting the watcher waits
+   * for it. Throws NotConnectedError, here or from a request, unless the agent is the one connected
+   * to that root and the watcher exists.
    */
-  async requestFor<T = unknown>(agentId: string, method: string, path: string, body?: unknown): Promise<T> {
+  async reviewFor(agentId: string): Promise<ReviewRequest> {
     await this.ensureRestored();
-    const agent = this.agents.get(agentId);
-    if (!agent) throw new NotConnectedError();
-    return this.chain(agent.root, async () => {
-      const entry = this.roots.get(agent.root);
-      const watcher = entry?.watcher;
-      if (!entry || entry.agentId !== agentId || !watcher) throw new NotConnectedError();
-      return watcher.request<T>(method, path, body);
-    });
+    const root = this.agents.get(agentId)?.root;
+    if (!root) throw new NotConnectedError();
+    return <T = unknown>(method: string, path: string, body?: unknown) =>
+      this.chain(root, async () => {
+        const entry = this.roots.get(root);
+        const watcher = entry?.watcher;
+        if (this.agents.get(agentId)?.root !== root || entry?.agentId !== agentId || !watcher) {
+          throw new NotConnectedError();
+        }
+        return watcher.request<T>(method, path, body);
+      });
   }
+
 
   /** The plugin's message is queued and held, after the user stopped the agent's turn. */
   private async isHeld(agentId: string, messageId: string): Promise<boolean> {
@@ -977,7 +980,10 @@ class ConnectFailure extends Error {
   }
 }
 
-/** requestFor's answer when the calling agent is not the one connected to a review's root. */
+/** A request to one review: method, path and JSON body; resolves to the response body. */
+export type ReviewRequest = <T = unknown>(method: string, path: string, body?: unknown) => Promise<T>;
+
+/** reviewFor's answer when the calling agent is not the one connected to a review's root. */
 export class NotConnectedError extends Error {
   constructor(message = "Not connected to Review Relay") {
     super(message);

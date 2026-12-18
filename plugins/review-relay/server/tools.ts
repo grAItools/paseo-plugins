@@ -1,17 +1,17 @@
 // The review_relay_* agent tools (docs/plans/review-relay-0.2.md, "2. Agent tools"). Every call
-// goes through the injected requestFor (Connections.requestFor), so the logic is testable without
+// goes through the injected reviewFor (Connections.reviewFor), so the logic is testable without
 // Paseo or a review server.
 import { defineAgentTool } from "@getpaseo/plugin/server";
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import { NotConnectedError } from "./connections.ts";
+import { NotConnectedError, type ReviewRequest } from "./connections.ts";
 import { parseStoredState } from "./paseo-ports.ts";
 import { METADATA_KEY, type CommentsDoc, type ReviewComment } from "./types.ts";
 
-/** What a tool call uses to reach the review the agent is connected to: Connections.requestFor. */
-export type RequestFor = (agentId: string, method: string, path: string, body?: unknown) => Promise<unknown>;
+/** Opens the review the agent is connected to: Connections.reviewFor. */
+export type ReviewFor = (agentId: string) => Promise<ReviewRequest>;
 
-export const NOT_CONNECTED_TEXT = "Not connected to Review Relay; the user connects with /review-relay";
+export const NOT_CONNECTED_TEXT = "Not connected to Review Relay; ask the user to run /review-relay";
 
 /** Comment ids are UUIDs; an id that doesn't match never enters a path. */
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -37,11 +37,15 @@ function refuse(): AgentToolResult {
   return { isError: true, text: NOT_CONNECTED_TEXT };
 }
 
-/** Runs one tool, refusing subagents and callers that are not connected to a review. */
-async function run(ctx: AgentToolContext, work: (agentId: string) => Promise<AgentToolResult>): Promise<AgentToolResult> {
+/** Runs one tool against one review, refusing subagents and callers that are not connected to one. */
+async function run(
+  ctx: AgentToolContext,
+  reviewFor: ReviewFor,
+  work: (request: ReviewRequest) => Promise<AgentToolResult>,
+): Promise<AgentToolResult> {
   if (ctx.agent.parentAgentId) return refuse();
   try {
-    return await work(ctx.agent.id);
+    return await work(await reviewFor(ctx.agent.id));
   } catch (error) {
     if (error instanceof NotConnectedError) return refuse();
     return { isError: true, text: errorText(error) };
@@ -55,8 +59,8 @@ function badCommentId(commentId: string): AgentToolResult | null {
     : { isError: true, text: `commentId must be a UUID, got ${JSON.stringify(commentId)}` };
 }
 
-async function getComments(agentId: string, requestFor: RequestFor, path = "/v1/comments"): Promise<CommentsDoc> {
-  const value = await requestFor(agentId, "GET", path);
+async function getComments(request: ReviewRequest, path = "/v1/comments"): Promise<CommentsDoc> {
+  const value = await request("GET", path);
   if (typeof value !== "object" || value === null) {
     throw new Error("GET /v1/comments returned a non-object body");
   }
@@ -129,14 +133,13 @@ const ListCommentsInput = z.object({
 
 async function listComments(
   input: z.output<typeof ListCommentsInput>,
-  agentId: string,
-  requestFor: RequestFor,
+  request: ReviewRequest,
 ): Promise<AgentToolResult> {
   const params = new URLSearchParams();
   if (input.path !== undefined) params.set("path", input.path);
   if (input.unresolved) params.set("resolved", "false");
   const query = params.toString();
-  const doc = await getComments(agentId, requestFor, query === "" ? "/v1/comments" : `/v1/comments?${query}`);
+  const doc = await getComments(request, query === "" ? "/v1/comments" : `/v1/comments?${query}`);
   return { text: formatComments(doc), structuredContent: doc };
 }
 
@@ -150,15 +153,14 @@ const ReplyInput = z.object({
 
 async function reply(
   input: z.output<typeof ReplyInput>,
-  agentId: string,
-  requestFor: RequestFor,
+  request: ReviewRequest,
 ): Promise<AgentToolResult> {
   const bad = badCommentId(input.commentId);
   if (bad) return bad;
   let location: { path: string; line: number; endLine?: number };
   if (input.path === undefined && input.line === undefined && input.endLine === undefined) {
     // Without a location the reply keeps the thread's own, so read the thread.
-    const doc = await getComments(agentId, requestFor);
+    const doc = await getComments(request);
     const thread = findComment(doc, input.commentId);
     if (!thread) return { isError: true, text: `No comment with id ${input.commentId} in this review` };
     location = { path: thread.path, line: thread.line, endLine: thread.endLine };
@@ -169,8 +171,7 @@ async function reply(
     location = { path: input.path, line: input.line };
     if (input.endLine !== undefined) location.endLine = input.endLine;
   }
-  const result = await requestFor(
-    agentId,
+  const result = await request(
     "POST",
     `/v1/comments/${input.commentId}/replies`,
     commentWriteBody({ ...location, body: input.body }),
@@ -188,10 +189,9 @@ const AddCommentInput = z.object({
 
 async function addComment(
   input: z.output<typeof AddCommentInput>,
-  agentId: string,
-  requestFor: RequestFor,
+  request: ReviewRequest,
 ): Promise<AgentToolResult> {
-  const result = await requestFor(agentId, "POST", "/v1/comments", commentWriteBody(input));
+  const result = await request("POST", "/v1/comments", commentWriteBody(input));
   const comment = writtenComment(result, "POST /v1/comments");
   return { text: `Added comment: ${summarize(comment)}`, structuredContent: { comment } };
 }
@@ -203,12 +203,11 @@ const ResolveInput = z.object({
 
 async function resolve(
   input: z.output<typeof ResolveInput>,
-  agentId: string,
-  requestFor: RequestFor,
+  request: ReviewRequest,
 ): Promise<AgentToolResult> {
   const bad = badCommentId(input.commentId);
   if (bad) return bad;
-  const result = await requestFor(agentId, "PUT", `/v1/comments/${input.commentId}/resolved`, { resolved: input.resolved });
+  const result = await request("PUT", `/v1/comments/${input.commentId}/resolved`, { resolved: input.resolved });
   const comment = writtenComment(result, "PUT resolved");
   return {
     text: `${input.resolved ? "Resolved" : "Reopened"} thread ${comment.id}: ${summarize(comment)}`,
@@ -223,13 +222,12 @@ const EditCommentInput = z.object({
 
 async function editComment(
   input: z.output<typeof EditCommentInput>,
-  agentId: string,
-  requestFor: RequestFor,
+  request: ReviewRequest,
 ): Promise<AgentToolResult> {
   const bad = badCommentId(input.commentId);
   if (bad) return bad;
   // Only the agent's own comments can be edited; there is no CLI command for this.
-  const doc = await getComments(agentId, requestFor);
+  const doc = await getComments(request);
   const target = findComment(doc, input.commentId);
   if (!target) return { isError: true, text: `No comment with id ${input.commentId} in this review` };
   if (target.source !== "agent") {
@@ -238,48 +236,48 @@ async function editComment(
       text: `Comment ${input.commentId} has source "${target.source}" (author ${target.author}); only the agent's own comments (source "agent") can be edited`,
     };
   }
-  const result = await requestFor(agentId, "PATCH", `/v1/comments/${input.commentId}`, { body: input.body });
+  const result = await request("PATCH", `/v1/comments/${input.commentId}`, { body: input.body });
   const comment = writtenComment(result, "PATCH /v1/comments/{id}");
   return { text: `Edited ${input.commentId}: ${summarize(comment)}`, structuredContent: { comment } };
 }
 
-/** The five tools, all going through `requestFor`. */
-export function makeTools(requestFor: RequestFor): AgentToolDefinition[] {
+/** The five tools, all going through `reviewFor`. */
+export function makeTools(reviewFor: ReviewFor): AgentToolDefinition[] {
   return [
     defineAgentTool({
       name: "review_relay_list_comments",
       description:
         "List the comment threads of the review this agent is connected to: each thread's id, file path and zero-based line range, and every comment with its id, author, source, body and resolved state. `path` narrows the list to one file; `unresolved` (default true) leaves out resolved threads.",
       input: ListCommentsInput,
-      execute: (input, ctx) => run(ctx, (agentId) => listComments(input, agentId, requestFor)),
+      execute: (input, ctx) => run(ctx, reviewFor, (request) => listComments(input, request)),
     }),
     defineAgentTool({
       name: "review_relay_reply",
       description:
-        'Reply to a comment thread. `line` and `endLine` are zero-based. Given `path` and `line`, the reply moves the whole thread to that location; without them the thread keeps its own location. The reply is written as the agent (author "Agent", source "agent").',
+        "Reply to a comment thread. `line` and `endLine` are zero-based. Give `path` and `line` together to move the whole thread there; omit all location fields to keep the thread's own location. The reply is written as the agent (author \"Agent\", source \"agent\").",
       input: ReplyInput,
-      execute: (input, ctx) => run(ctx, (agentId) => reply(input, agentId, requestFor)),
+      execute: (input, ctx) => run(ctx, reviewFor, (request) => reply(input, request)),
     }),
     defineAgentTool({
       name: "review_relay_add_comment",
       description:
         'Add a new comment thread at `path` and zero-based `line` (`endLine` optional) with `body`. Written as the agent (author "Agent", source "agent").',
       input: AddCommentInput,
-      execute: (input, ctx) => run(ctx, (agentId) => addComment(input, agentId, requestFor)),
+      execute: (input, ctx) => run(ctx, reviewFor, (request) => addComment(input, request)),
     }),
     defineAgentTool({
       name: "review_relay_resolve",
       description:
         "Mark a comment thread resolved (`resolved: false` reopens it). Only resolve a thread when the user asks.",
       input: ResolveInput,
-      execute: (input, ctx) => run(ctx, (agentId) => resolve(input, agentId, requestFor)),
+      execute: (input, ctx) => run(ctx, reviewFor, (request) => resolve(input, request)),
     }),
     defineAgentTool({
       name: "review_relay_edit_comment",
       description:
-        'Edit the body of a comment the agent wrote through these tools (its source is "agent"). Comments from humans cannot be edited.',
+        'Edit the body of a comment whose source is "agent" (the agent\'s own). Comments from humans cannot be edited.',
       input: EditCommentInput,
-      execute: (input, ctx) => run(ctx, (agentId) => editComment(input, agentId, requestFor)),
+      execute: (input, ctx) => run(ctx, reviewFor, (request) => editComment(input, request)),
     }),
   ];
 }

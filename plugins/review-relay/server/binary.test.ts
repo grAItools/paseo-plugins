@@ -133,8 +133,18 @@ test("a downloaded binary comes after the extension and before PATH", async () =
     await writeFake(downloaded);
     const pathDir = path.join(dir, "path");
     await writeFake(path.join(pathDir, "review-relay"));
-    const result = await findBinary(baseOptions(dir, { downloadBinDir: downloadBin, envPath: pathDir }));
-    assert.deepEqual(result, { ok: true, binary: { path: downloaded, version: "review-relay 0.11.0" } });
+    const options = baseOptions(dir, { downloadBinDir: downloadBin, envPath: pathDir });
+    // No extension: the download wins over PATH.
+    assert.deepEqual(await findBinary(options), { ok: true, binary: { path: downloaded, version: "review-relay 0.11.0" } });
+    // With the extension installed, it wins over the download.
+    const extDir = path.join(dir, "ext");
+    const extBin = path.join(extDir, "bin", "linux-amd64", "review-relay");
+    await writeFake(extBin);
+    await writeFile(
+      options.extensionsJsonPath,
+      JSON.stringify([{ identifier: { id: "statiolake.vscode-review-relay" }, version: "0.11.0", location: { path: extDir } }]),
+    );
+    assert.deepEqual(await findBinary(options), { ok: true, binary: { path: extBin, version: "review-relay 0.11.0" } });
   });
 });
 
@@ -154,12 +164,23 @@ test("the newest downloaded version wins over older ones and non-version folders
   });
 });
 
-test("a downloaded binary older than MIN_VERSION is a hard error, not a skip to PATH", async () => {
+test("a download folder below MIN_VERSION is skipped, so PATH is used", async () => {
   await withTempDir(async (dir) => {
     const downloadBin = path.join(dir, "downloads", "bin");
-    const downloaded = path.join(downloadBin, "0.10.5", "review-relay");
+    await writeFake(path.join(downloadBin, "0.10.5", "review-relay"));
     const pathDir = path.join(dir, "path");
-    await writeFake(downloaded);
+    const onPath = path.join(pathDir, "review-relay");
+    await writeFake(onPath);
+    const result = await findBinary(baseOptions(dir, { downloadBinDir: downloadBin, envPath: pathDir }));
+    assert.deepEqual(result, { ok: true, binary: { path: onPath, version: "review-relay 0.11.0" } });
+  });
+});
+
+test("a downloaded binary that reports a version below MIN_VERSION is a hard error, not a skip to PATH", async () => {
+  await withTempDir(async (dir) => {
+    const downloadBin = path.join(dir, "downloads", "bin");
+    await writeFake(path.join(downloadBin, "0.12.0", "review-relay"));
+    const pathDir = path.join(dir, "path");
     await writeFake(path.join(pathDir, "review-relay"));
     const result = await findBinary(
       baseOptions(dir, { downloadBinDir: downloadBin, envPath: pathDir, runVersion: async () => "0.10.5" }),

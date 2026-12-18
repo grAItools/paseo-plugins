@@ -10,8 +10,8 @@ import { PIN } from "./pin.ts";
 
 export const GITHUB_RELEASES_BASE_URL = "https://github.com/statiolake/review-relay/releases/download";
 
-/** Type of the global fetch, injected so tests can serve local archives. */
-export type FetchLike = (url: string) => Promise<Response>;
+/** The subset of `fetch` the installer uses, injected so tests can serve local archives. */
+export type FetchLike = (url: string, init: { signal: AbortSignal }) => Promise<Response>;
 
 export interface InstallDeps {
   /** Replaces the GitHub releases URL; the end-to-end test points it at 127.0.0.1. */
@@ -19,10 +19,12 @@ export interface InstallDeps {
   fetch?: FetchLike;
   /** Replaces the Paseo home (`~/.paseo`); tests give a mkdtemp folder. */
   home?: string;
-  /** Runs `<path> version` and returns its trimmed stdout; throws if it fails. */
-  runVersion(binaryPath: string): Promise<string>;
-  /** Bound on each `<binary> version` run the installer waits for. Default 15 s. */
+  /** Runs `<path> version` within `timeoutMs` and returns its trimmed stdout; throws if it fails. */
+  runVersion(binaryPath: string, timeoutMs: number): Promise<string>;
+  /** Deadline for each `<binary> version` run. Default 15 s. */
   versionTimeoutMs?: number;
+  /** Deadline for the whole download. Default 5 min. */
+  downloadTimeoutMs?: number;
   platform?: NodeJS.Platform;
   arch?: string;
 }
@@ -34,7 +36,8 @@ export interface InstallResult {
 
 export class InstallError extends Error {}
 
-const DOWNLOAD_TIMEOUT_MS = 120_000;
+const DOWNLOAD_TIMEOUT_MS = 300_000;
+const READ_TIMEOUT_MS = 120_000;
 const VERSION_TIMEOUT_MS = 15_000;
 
 let inFlight: Promise<InstallResult> | null = null;
@@ -85,7 +88,7 @@ async function runInstall(deps: InstallDeps): Promise<InstallResult> {
     const platformDir = goPlatformDir(platform, deps.arch ?? process.arch);
     throw new InstallError(
       platformDir === null
-        ? `This machine has no Review Relay release to download (platform not supported; the download offers linux, darwin and windows, amd64 and arm64). Install review-relay yourself and set the plugin's binary path.`
+        ? `This platform is not supported by the download (available: linux, darwin and windows on amd64 and arm64). Install review-relay yourself and set the plugin's binary path.`
         : `No Review Relay ${PIN.version} release for this platform (${platformDir}). Install review-relay yourself and set the plugin's binary path.`,
     );
   }
@@ -98,7 +101,7 @@ async function runInstall(deps: InstallDeps): Promise<InstallResult> {
     let hash: string;
     let archive: Buffer;
     try {
-      const { bytes, digest } = await download(url, deps.fetch);
+      const { bytes, digest } = await download(url, deps.fetch, deps.downloadTimeoutMs ?? DOWNLOAD_TIMEOUT_MS);
       hash = digest;
       archive = bytes;
     } catch (error) {
@@ -129,15 +132,13 @@ async function runInstall(deps: InstallDeps): Promise<InstallResult> {
     let output: string;
     try {
       output = await withTimeout(
-        runVersion(binaryPath),
+        runVersion(binaryPath, versionTimeoutMs),
         versionTimeoutMs,
         `timed out after ${versionTimeoutMs / 1000} s`,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new InstallError(
-        `the downloaded review-relay did not run "version" (${binaryPath}): ${message}; nothing was installed`,
-      );
+      throw new InstallError(`the downloaded review-relay failed its version check: ${message}; nothing was installed`);
     }
     const version = parseVersion(output);
     if (version !== PIN.version) {
@@ -146,30 +147,36 @@ async function runInstall(deps: InstallDeps): Promise<InstallResult> {
       );
     }
 
-    // 4. Rename the temp folder into place.
+    // 4. Rename the temp folder into place. A folder already there failed the check above (or
+    // another install just filled it): unless it works now, it is moved aside and replaced.
     const versionFolder = path.join(root, PIN.version);
     try {
       await rename(temp, versionFolder);
     } catch (error) {
       const again = await pinnedBinary(root, PIN.version, runVersion, platform, versionTimeoutMs);
       if (again) return { version: PIN.version, path: again };
-      const message = error instanceof Error ? error.message : String(error);
-      throw new InstallError(`installing Review Relay ${PIN.version} into ${versionFolder} failed: ${message}`);
+      try {
+        await rename(versionFolder, path.join(temp, ".replaced"));
+        await rename(temp, versionFolder);
+      } catch {
+        const message = error instanceof Error ? error.message : String(error);
+        const code = (error as NodeJS.ErrnoException).code;
+        const hint = code === "ENOTEMPTY" || code === "EEXIST" || code === "EPERM" ? " Delete that folder and try again." : "";
+        throw new InstallError(`installing Review Relay ${PIN.version} into ${versionFolder} failed: ${message}.${hint}`);
+      }
+      await rm(path.join(versionFolder, ".replaced"), { recursive: true, force: true }).catch(() => undefined);
     }
     return { version: PIN.version, path: path.join(versionFolder, exe) };
   } finally {
-    await rm(temp, { recursive: true, force: true });
+    await rm(temp, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
-/**
- * `bin/<version>/review-relay[.exe]` when it runs and reports exactly `version`, else null. A
- * folder that does not work is left as it is; the download replaces nothing.
- */
+/** `bin/<version>/review-relay[.exe]` when it runs and reports exactly `version`, else null. */
 async function pinnedBinary(
   root: string,
   version: string,
-  runVersion: (p: string) => Promise<string>,
+  runVersion: InstallDeps["runVersion"],
   platform: NodeJS.Platform,
   versionTimeoutMs: number,
 ): Promise<string | null> {
@@ -177,7 +184,7 @@ async function pinnedBinary(
   const binaryPath = path.join(root, version, exe);
   try {
     const output = await withTimeout(
-      runVersion(binaryPath),
+      runVersion(binaryPath, versionTimeoutMs),
       versionTimeoutMs,
       `timed out after ${versionTimeoutMs / 1000} s`,
     );
@@ -188,38 +195,43 @@ async function pinnedBinary(
   return null;
 }
 
+/** Fetches `url` within `timeoutMs` overall and 120 s per read; any failure aborts the request. */
 async function download(
   url: string,
   fetchLike: FetchLike | undefined,
+  timeoutMs: number,
 ): Promise<{ bytes: Buffer; digest: string }> {
-  const doFetch = fetchLike ?? ((u: string) => fetch(u, { redirect: "follow" }));
-  const response = await withTimeout(doFetch(url), DOWNLOAD_TIMEOUT_MS, `timed out after ${DOWNLOAD_TIMEOUT_MS / 1000} s`);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  if (response.body === null) throw new Error("the response has no body");
-  const hasher = createHash("sha256");
-  const chunks: Buffer[] = [];
-  const reader = response.body.getReader();
+  const doFetch = fetchLike ?? ((u: string, init: { signal: AbortSignal }) => fetch(u, { ...init, redirect: "follow" }));
+  const controller = new AbortController();
+  const deadline = Date.now() + timeoutMs;
+  const bounded = <T>(promise: Promise<T>): Promise<T> => {
+    const left = deadline - Date.now();
+    return left < READ_TIMEOUT_MS
+      ? withTimeout(promise, Math.max(left, 0), `timed out after ${timeoutMs / 1000} s`)
+      : withTimeout(promise, READ_TIMEOUT_MS, `no data for ${READ_TIMEOUT_MS / 1000} s`);
+  };
   try {
+    const response = await bounded(doFetch(url, { signal: controller.signal }));
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (response.body === null) throw new Error("the response has no body");
+    const hasher = createHash("sha256");
+    const chunks: Buffer[] = [];
+    const reader = response.body.getReader();
     for (;;) {
-      const { done, value } = await withTimeout(
-        reader.read(),
-        DOWNLOAD_TIMEOUT_MS,
-        `timed out after ${DOWNLOAD_TIMEOUT_MS / 1000} s`,
-      );
+      const { done, value } = await bounded(reader.read());
       if (done) break;
       if (value === undefined) continue;
       hasher.update(value);
       chunks.push(Buffer.from(value));
     }
+    return { bytes: Buffer.concat(chunks), digest: hasher.digest("hex") };
   } finally {
-    reader.cancel().catch(() => undefined);
+    controller.abort();
   }
-  return { bytes: Buffer.concat(chunks), digest: hasher.digest("hex") };
 }
 
-/** Races `promise` against a timer. Unlike `AbortSignal.timeout`, this also bounds a body that
- * stalls mid-stream; the deadline message carries the timeout's length. Promise.withResolvers
- * (ES2024) is spelled out for the tsconfig's ES2020 lib. */
+/** Races `promise` against a timer. Promise.withResolvers (ES2024) is spelled out for the
+ * tsconfig's ES2020 lib. */
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(message)), ms);
@@ -237,8 +249,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promi
 }
 
 // ---------------------------------------------------------------------------------------------
-// A minimal ustar reader. The release archives hold exactly one entry (review-relay[.exe]); see
-// plan 0.2, section 3, "Extract".
+// A minimal tar reader for the release archives, which hold exactly one entry (review-relay[.exe]).
 
 interface TarEntry {
   name: string;

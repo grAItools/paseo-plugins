@@ -416,8 +416,7 @@ export function startWatcher(root: string, initialBinaryPath: string, options: W
       return;
     }
     const body = value.body as { error?: unknown; message?: unknown } | undefined;
-    // The review server writes its error text as {"error": …}; "message" is the fallback for older
-    // builds that used it.
+    // The review server writes its error text as {"error": …}; "message" is the fallback.
     const detailText =
       typeof body?.error === "string" && body.error.length > 0
         ? body.error

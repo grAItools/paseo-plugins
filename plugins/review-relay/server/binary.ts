@@ -120,10 +120,7 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-/**
- * Version folders under the plugin's download root, newest first. Whatever the pin is: a pin bump
- * never makes a working download unused (plan 0.2, section 3, lookup order).
- */
+/** Version folders at or above MIN_VERSION under the plugin's download root, newest first, pin or not. */
 export async function downloadedCandidates(
   binDir: string,
   platform: NodeJS.Platform,
@@ -136,7 +133,7 @@ export async function downloadedCandidates(
     return [];
   }
   return names
-    .filter((name) => /^\d+\.\d+\.\d+$/.test(name))
+    .filter((name) => /^\d+\.\d+\.\d+$/.test(name) && compareVersions(name, MIN_VERSION) >= 0)
     .sort((a, b) => compareVersions(b, a))
     .map((name) => path.join(binDir, name, exe));
 }
@@ -171,7 +168,7 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
     if (parsed !== null && compareVersions(parsed, MIN_VERSION) < 0) {
       return {
         ok: false,
-        error: `review-relay ${parsed} at ${candidate} (${source}) is too old: this plugin needs ${MIN_VERSION} or newer. Update Review Relay, or point the binaryPath setting to a newer binary.`,
+        error: `review-relay ${parsed} at ${candidate} (${source}) is too old: this plugin needs ${MIN_VERSION} or newer, and later candidates such as a download are not tried. Update Review Relay, or point the binaryPath setting to a newer binary.`,
       };
     }
     return { ok: true, binary: { path: candidate, version } };
@@ -221,8 +218,8 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
   return { ok: false, error };
 }
 
-/** Runs `<path> version` with execCommand (5 s timeout) and returns trimmed stdout. */
-export async function runVersionDefault(binaryPath: string): Promise<string> {
-  const result = await execCommand(binaryPath, ["version"], { timeout: 5_000 });
+/** Runs `<path> version` with execCommand and returns trimmed stdout. */
+export async function runVersionDefault(binaryPath: string, timeoutMs = 5_000): Promise<string> {
+  const result = await execCommand(binaryPath, ["version"], { timeout: timeoutMs });
   return result.stdout.trim();
 }

@@ -143,7 +143,8 @@ All are named `review_relay_*`, act on the review the calling agent is connected
 
 Rules for every tool:
 - **After a restart:** each call first awaits `connections.ensureRestored()`. Otherwise a tool called right after a daemon restart, before the plugin's scan has finished, would be wrongly refused.
-- **Refusals:** a caller not connected (`agents.get(id)` and `roots.get(root).agentId` must both match) or a subagent (`parentAgentId` set) gets `isError` and "Not connected to Review Relay; the user connects with /review-relay".
+- **Refusals:** a caller not connected (`agents.get(id)` and `roots.get(root).agentId` must both match) or a subagent (`parentAgentId` set) gets `isError` and "Not connected to Review Relay; ask the user to run /review-relay".
+- **One review per call:** a call's requests all go to the root the agent was connected to when the call began; if it is connected elsewhere by the next request, that request is refused, so a read and its write never span two reviews.
 - **Inputs:** `commentId` must match a UUID before it enters a path. `source` is never an input.
 - **Retries:** writes are not retried.
 - **Left out:** delete, clear and the overall-comment write. They are the human's, in the pane.
@@ -191,7 +192,7 @@ So the messages name both ways, and the plugin doesn't track which one the agent
 ### Design
 
 - **Pin: `server/pin.ts`.**
-  - `REVIEW_RELAY = { version: "0.12.0", assets: { "linux-amd64": "<sha256>", … all six } }`.
+  - `PIN = { version: "0.12.0", assets: { "linux-amd64": "<sha256>", … all six } }`.
   - A script, `scripts/pin-review-relay.mjs <tag>`, fills it from `SHA256SUMS` and cross-checks it against the API digests.
 - **Where it goes.** `<PASEO_HOME>/plugin-data/review-relay/bin/<version>/review-relay[.exe]`. A versioned directory means an upgrade never replaces a running binary.
 - **Install steps:**
@@ -200,7 +201,7 @@ So the messages name both ways, and the plugin doesn't track which one the agent
   3. Extract with `node:zlib` and a small reader for one tar entry (about 40 lines), so Windows needs no `tar`. Only an entry named `review-relay[.exe]` is accepted.
   4. Set the mode to 0755, then run `review-relay version` and require the pinned version.
   5. Rename the directory into place.
-  Each step has a timeout, and concurrent requests share one install promise.
+  The download has a deadline (5 min overall, 120 s per read) and each version run has 15 s; concurrent requests share one install promise.
 - **Lookup order:**
   1. the `binaryPath` setting;
   2. the VS Code extension's binary, so VS Code and the agent share one version;
@@ -315,21 +316,22 @@ The end-to-end test already posts comments as `source:"human"` through the revie
 
 Built by two delegated agents in worktrees, each diff reviewed against this plan, then merged into `review-relay-0.2`.
 
-**Agent tools** as designed in section 2: five `review_relay_*` tools, attached in `agent.open.before` to interactive sessions with tools and stored Review Relay state; `ensureRestored` before every check; writes always as the agent; reload on connect only when the agent is idle with no background work.
+**Agent tools** as designed in section 2: five `review_relay_*` tools, attached in `agent.open.before` to interactive sessions with tools and stored Review Relay state; `ensureRestored` before every check; writes always as the agent; reload on connect only when the agent is idle with no background work. Known limitation: the idle check and the reload are two calls, so a turn the user starts between them is interrupted; Paseo has no atomic form.
 
 **Binary download** as designed in section 3, with these differences:
 - The release archives are GNU tar (magic `ustar␠␠\0`), not POSIX ustar. The first reader accepted only POSIX and refused the real archive; its unit tests built POSIX archives by hand, so only the end-to-end run, which serves the real release, found it. The reader now accepts both, and a unit test builds its archive with `tar --format=gnu`.
-- `<binary> version` runs inside the installer have their own 15 s deadline, as well as the download's 120 s per read.
+- Each `<binary> version` run inside the installer has a 15 s deadline. The download has 5 min overall and 120 s per read, and a download that fails or times out is aborted.
+- A `bin/<pin>` folder whose binary doesn't work is replaced by the next install; the design left it in place, which made every retry fail.
 - The real-binary unit test (`watcher.integration.test.ts`) is now opt-in, `REVIEW_RELAY_INTEGRATION=1`; the end-to-end test covers the real binary.
-- Deferred to the first pin bump, since none of them does anything while the pin is the only version: the popover showing both versions when the extension and a download differ, offering the new version after a bump, and "Remove old versions". The button doesn't show the download size.
+- Deferred to the first pin bump, since all three need a second version to matter: the popover showing both versions when the extension and a download differ, offering the new version after a bump, and "Remove old versions". The button doesn't show the download size.
 
 **Error text fix.** The watcher reads `body.error` from the server's error answers, falling back to `message`.
 
-**The other five archives:** the installer, with a stub version run, verified and extracted the real 0.12.0 archives of linux-arm64, darwin-amd64, darwin-arm64, windows-amd64 and windows-arm64 (the last two as `review-relay.exe`). Only linux-amd64 was run.
+**The other five archives:** the installer, with a stub version run, verified and extracted the real 0.12.0 archives of linux-arm64, darwin-amd64, darwin-arm64, windows-amd64 and windows-arm64 (the last two as `review-relay.exe`). Only the linux-amd64 binary was executed. This was a scratch run, not a committed test.
 
-**Test results, 2026-12-18:** typecheck clean; 185 unit tests, 184 pass and 1 skipped (the opt-in real-binary test); end-to-end 39 of 39 in about 4.5 minutes, nothing left running. Two earlier end-to-end runs failed: one on the GNU tar reader above, one in the test's archive step, most likely a race, now avoided (see [review-relay-e2e.md](review-relay-e2e.md), step 3).
+**Test results, 2026-12-18, after the PR review fixes:** typecheck clean; 190 unit tests, 189 pass and 1 skipped (the opt-in real-binary test); end-to-end 41 of 41, nothing left running. Two earlier end-to-end runs failed: one on the GNU tar reader above, one in the test's archive step, most likely a race, now avoided (see [review-relay-e2e.md](review-relay-e2e.md), step 3).
 
-**End-to-end checks added** (see [review-relay-e2e.md](review-relay-e2e.md)): the start message names the tools; a reply through `review_relay_reply` lands as the agent's, with no shell call and no notification for the answered thread; a download with a wrong checksum installs nothing; the real pinned release installs into the test home and runs.
+**End-to-end checks added** (see [review-relay-e2e.md](review-relay-e2e.md)): the start message and the batched message name the tools; in one turn the agent replies with `review_relay_reply` (the reply lands as the agent's) and resolves a thread with `review_relay_resolve`, with no shell call and no notification for either thread; a download with a wrong checksum installs nothing; the real pinned release installs into the test home and runs. The refusal of an unconnected agent is covered by unit tests only, since such an agent never gets the tools.
 
 ## Review log
 

@@ -10,7 +10,7 @@ Review Relay 0.11.0 or later.
 - `/review-relay` in an agent connects it to the review of its working directory (the git top level). One agent is
   connected to a review at a time: connecting another moves the review to it.
 - `/review-relay send` sends every waiting thread now. `/review-relay off` disconnects. `/review-relay install`
-  downloads the pinned Review Relay release (see Setup) with your consent; nothing is downloaded any other way.
+  downloads the pinned Review Relay release (see Setup).
 - `/review-relay view` opens the review's web viewer in a Paseo browser tab of the workspace, showing everything the
   branch changes, uncommitted work included. `/review-relay view files` shows every file instead. Browser tabs need
   the desktop app.
@@ -54,14 +54,11 @@ The first of these that runs is used. If it is older than 0.11.0, the plugin ref
 which would mix versions. Each time `review-relay attach` restarts, the plugin looks for the binary again, so a
 running attach keeps its binary until it exits: after updating Review Relay, reload the plugin to switch at once.
 
-When no binary is found, you can download one: `/review-relay install` in an agent, or the button in the plugin's
-settings, downloads the unmodified `review-relay` from
-[Review Relay's GitHub releases](https://github.com/statiolake/review-relay) into the plugin's data folder above. The
-plugin pins one release and its SHA-256 hashes in its own source, streams the archive through the hash before reading
-it, refuses it on a mismatch ("nothing was installed") and requires the binary to report the pinned version. Nothing
-is downloaded without that command or button; declining leaves the plugin working with the binary you already have.
-A newer download does not replace an older one: both stay, and the lookup above takes the newest, so a plugin update
-that bumps the pin never makes a working download unused.
+When no binary is found, `/review-relay install` in an agent or the button in the plugin's settings downloads the
+unmodified `review-relay` from [Review Relay's GitHub releases](https://github.com/statiolake/review-relay) into the
+folder above. The archive is checked against the SHA-256 hash pinned in the plugin, and the binary must report the
+pinned version; a mismatch installs nothing. Nothing downloads without that command or button. Older downloads stay on
+disk and remain eligible in the lookup.
 
 Agents need permission to run that binary: an agent that asks for each command stops at a
 permission prompt, and the queued message waits behind it. Allow the binary in the agent's permission rules.
@@ -108,10 +105,11 @@ nice node e2e/run.mjs
 
 It starts a second Paseo daemon with its own home, port, `TMPDIR` and `XDG_CONFIG_HOME` under a temporary
 folder, installs this working tree there, and drives the plugin and four Claude Haiku agents through its
-RPCs: the commands, batching, a merge into a queued message, a message held after Stop, Send now, manual mode,
-an archived agent, and a closed agent after a restart. Your own daemon, agents and reviews are not touched. It needs the
-Paseo desktop app running (for its CLI), `~/.local/bin/review-relay` and a Claude login, and takes 4 to 6
-6 minutes. Run it by hand, not in CI: before each release, and after each Paseo update.
+RPCs: the download from a local server (a wrong checksum, then the real release), the commands, batching, the agent
+tools (reply and resolve), a merge into a queued message, a message held after Stop, Send now, manual mode, an archived
+agent, and a closed agent after a restart. Your own daemon, agents and reviews are not touched. It needs the
+Paseo desktop app running (for its CLI), `~/.local/bin/review-relay`, a Claude login and access to GitHub (for the release archive), and takes 4 to 6
+minutes. Run it by hand, not in CI: before each release, and after each Paseo update.
 
 Exit codes: 0 all passed, 1 a failure or a process left running, 2 only inconclusive checks, 3 another
 run is active. On 1 or 2 the logs are kept in `$TMPDIR/rr-e2e-logs-<time>`. Plan and pass criteria:

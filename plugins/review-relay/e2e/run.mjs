@@ -127,7 +127,7 @@ async function comment(root, body, line = 0) {
   return Date.now();
 }
 
-/** Posts a human comment and answers the comment the review server wrote. */
+/** Posts a human comment and returns the comment the review server wrote. */
 async function commentJson(root, body, line = 0) {
   const res = await fetchTimeout(`${endpoint(root)}/v1/comments`, {
     method: "POST",
@@ -141,7 +141,7 @@ async function reviewComments(root) {
   const res = await fetchTimeout(`${endpoint(root)}/v1/comments`);
   return (await res.json()).comments ?? [];
 }
-/** Sends a prompt, waits for the turn, and answers the names of the tools it called. */
+/** Sends a prompt, waits for the turn, and returns the names of the tools it called. */
 async function turn(id, text) {
   const from = ((await c.fetchAgentTimeline(id))?.entries ?? []).length;
   await c.sendAgentMessage(id, text);
@@ -320,6 +320,9 @@ async function main() {
   // Step 2: comments.
   await rpc("review.connect", { agentId: a });
   await until("start message 2", async () => count(await prompts(a), "I'm reviewing this workspace") >= 2, 30_000);
+  const starts = (await userMessages(a)).filter((m) => m.text.includes("I'm reviewing this workspace"));
+  check("2 the start message names the tools", Boolean(starts.at(-1)?.text.includes("review_relay_list_comments")),
+    `${starts.length} start message(s) in the timeline`);
   await idle(a);
   let before = (await notifications(a)).length;
   await comment(repo, "batch one");
@@ -344,18 +347,24 @@ async function main() {
   // notification goes out, so only the explicit prompt makes A answer the thread.
   await settings({ mode: "manual" });
   const toolThread = await commentJson(repo, "tool question", 9);
-  const toolTurn = await turn(a, `Use the review_relay_reply tool to reply to the thread ${toolThread.id} with the body "tool answer e2e". ` +
-    `Don't run any shell command. ${ONE_LINE}`);
+  const resolveThread = await commentJson(repo, "tool resolve", 11);
+  const toolTurn = await turn(a, `Use the review_relay_reply tool to reply to the thread ${toolThread.id} with the body "tool answer e2e", ` +
+    `then use the review_relay_resolve tool to resolve the thread ${resolveThread.id}. Don't run any shell command. ${ONE_LINE}`);
   const replies = (await reviewComments(repo)).filter((one) => one.parentId === toolThread.id);
   const toolReply = replies.find((one) => one.body.includes("tool answer e2e"));
   check("2 a tool reply lands in the review as the agent's", Boolean(toolReply && toolReply.source === "agent" && toolReply.author === "Agent"),
     toolReply ? `${toolReply.author} (${toolReply.source})` : `${replies.length} replies; calls: ${toolTurn.calls.join(", ")}`);
-  check("2 the agent used the tool, not the shell", toolTurn.calls.some((name) => name.endsWith("review_relay_reply")) && !toolTurn.calls.includes("Bash"),
+  check("2 the agent used the tools, not the shell",
+    toolTurn.calls.some((name) => name.endsWith("review_relay_reply")) && toolTurn.calls.some((name) => name.endsWith("review_relay_resolve")) &&
+      !toolTurn.calls.includes("Bash"),
     toolTurn.calls.join(", "));
+  const resolved = (await reviewComments(repo)).find((one) => one.id === resolveThread.id);
+  check("2 a tool resolve marks the thread resolved", resolved?.resolved === true, JSON.stringify(resolved?.resolved));
   before = (await notifications(a)).length;
   await settings({ mode: "auto" });
   await sleep((QUIET + 6) * 1000);
-  check("2 an answered thread sends nothing", (await notifications(a)).slice(before).every((m) => !m.text.includes("tool question")));
+  check("2 answered and resolved threads send nothing",
+    (await notifications(a)).slice(before).every((m) => !m.text.includes("tool question") && !m.text.includes("tool resolve")));
   await idle(a);
 
   // Merging: A waits on a permission prompt, so its turn stays open and the plugin's message waits

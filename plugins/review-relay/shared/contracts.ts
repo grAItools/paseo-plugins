@@ -69,7 +69,7 @@ export const PinnedRelease = z.object({
 });
 export type PinnedRelease = z.infer<typeof PinnedRelease>;
 
-/** The settings screen's button: what version is on offer and where it would come from. */
+/** What the settings screen's download button offers: the version and its source. */
 export const pinnedReleaseRpc = defineRpc({
   name: "review.pinned-release",
   input: z.object({}),

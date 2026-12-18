@@ -250,7 +250,7 @@ test("a missing platform says so and downloads nothing", async () => {
     await withRelease(goodArchive(), async (served) => {
       await assert.rejects(
         installPinned(deps(home, served.url, { platform: "sunos", arch: "x64" })),
-        /no Review Relay release to download \(platform not supported/,
+        /This platform is not supported by the download/,
       );
       assert.equal(served.requests, 0);
       assert.equal(await readdir(binDir(home)).catch(() => null), null, "no bin folder is created");
@@ -311,10 +311,64 @@ test("a version run that hangs is cut off by the installer's own deadline", asyn
           throw new Error("the install should have failed");
         },
         (error: unknown) => {
-          assert.match(error instanceof Error ? error.message : String(error), /did not run "version".*timed out/);
+          assert.match(error instanceof Error ? error.message : String(error), /failed its version check: timed out/);
         },
       );
       assert.deepEqual(await readdir(binDir(home)).catch(() => []), []);
+    });
+  });
+});
+
+test("the version runner is given the installer's deadline", async () => {
+  await withTempHome(async (home) => {
+    await withRelease(goodArchive(), async (served) => {
+      const deadlines: number[] = [];
+      await installPinned(
+        deps(home, served.url, {
+          runVersion: (binaryPath, timeoutMs) => {
+            deadlines.push(timeoutMs);
+            return execFileToPromise(binaryPath, ["version"]);
+          },
+        }),
+      );
+      assert.ok(deadlines.length > 0 && deadlines.every((ms) => ms === 15_000), `deadlines ${deadlines}`);
+    });
+  });
+});
+
+test("a download that stalls is cut off by the overall deadline", async () => {
+  await withTempHome(async (home) => {
+    const server = http.createServer((_request, response) => {
+      response.writeHead(200, { "content-type": "application/octet-stream" });
+      response.write(Buffer.alloc(16)); // then nothing more
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      await assert.rejects(
+        installPinned(deps(home, `http://127.0.0.1:${port}`, { downloadTimeoutMs: 200 })),
+        /failed: timed out after 0\.2 s/,
+      );
+      assert.deepEqual(await readdir(binDir(home)).catch(() => []), []);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+test("a broken folder of the pinned version is replaced", async () => {
+  await withTempHome(async (home) => {
+    const broken = path.join(binDir(home), PIN.version);
+    await mkdir(broken, { recursive: true });
+    await writeFile(path.join(broken, "review-relay"), "not a binary");
+    await writeFile(path.join(broken, "leftover"), "x");
+    await withRelease(goodArchive(), async (served) => {
+      const result = await installPinned(deps(home, served.url));
+      assert.equal(result.path, path.join(broken, "review-relay"));
+      assert.equal(await execFileToPromise(result.path, ["version"]), `review-relay ${PIN.version}`);
+      assert.deepEqual((await readdir(broken)).sort(), ["review-relay"]);
+      assert.deepEqual(await readdir(binDir(home)), [PIN.version]);
     });
   });
 });

@@ -7,7 +7,7 @@ import { GITHUB_RELEASES_BASE_URL, installPinned } from "./server/download.ts";
 import { type PaseoApi, paseoAgentPort } from "./server/paseo-ports.ts";
 import { PIN } from "./server/pin.ts";
 import { resolveRoot } from "./server/root.ts";
-import { makeTools, toolsFor, type RequestFor } from "./server/tools.ts";
+import { makeTools, toolsFor } from "./server/tools.ts";
 import type { Clock } from "./server/types.ts";
 import { Viewers } from "./server/viewer.ts";
 import { startWatcher } from "./server/watcher.ts";
@@ -52,7 +52,7 @@ export default function contribute(server: PluginServerContext) {
   // and the checksum check are the same either way. `downloadSource` names the origin for the UI.
   const downloadBaseUrl = process.env.REVIEW_RELAY_DOWNLOAD_BASE_URL || GITHUB_RELEASES_BASE_URL;
   const downloadSource = process.env.REVIEW_RELAY_DOWNLOAD_BASE_URL
-    ? new URL(downloadBaseUrl).host
+    ? hostOf(downloadBaseUrl)
     : "github.com/statiolake/review-relay";
 
   const lookupBinary = () =>
@@ -85,10 +85,7 @@ export default function contribute(server: PluginServerContext) {
     log,
   });
 
-  // The agent tools (0.2 plan, "2. Agent tools") act on the review through the watcher, one request
-  // per call, for the agent that is connected.
-  const requestFor: RequestFor = (agentId, method, path, body) => connections.requestFor(agentId, method, path, body);
-  const agentTools = makeTools(requestFor);
+  const agentTools = makeTools((agentId) => connections.reviewFor(agentId));
 
   /** Keeps the newest client and starts the lazy restore (the scan) once one is known. */
   const take = (context: PluginHandlerContext): Promise<void> => {
@@ -153,7 +150,7 @@ export default function contribute(server: PluginServerContext) {
 
   // Every hook is added after a delay: one added while the plugin is still loading can be missed
   // (plan F7). Adding an agent.open.before hook reruns it for every open agent, but a session whose
-  // tools don't change is left alone (0.2 tools spike), so the delay costs nothing here either.
+  // tools don't change is left alone (0.2 tools spike), so no agent reopens.
   const hooks: (() => void)[] = [];
   const addHooks = () => {
     hooks.push(
@@ -171,8 +168,7 @@ export default function contribute(server: PluginServerContext) {
         await take(context);
         await connections.forgetWorkspace(workspace.id);
       }),
-      // Attaches the review_relay_* tools to a connected agent's session. A metadata change such
-      // as connect does not rerun this hook, so connect reloads the session (connections.ts).
+      // Attaches the review_relay_* tools to a connected agent's session.
       server.addHook("agent.open.before", async ({ request }, context) => {
         void take(context);
         const tools = toolsFor(request, agentTools);
@@ -202,4 +198,13 @@ export default function contribute(server: PluginServerContext) {
     for (const remove of hooks) remove();
     await Promise.all([connections.stop(), viewers.stop()]);
   };
+}
+
+/** The URL's host, or the text itself when it is not a URL: a bad test setting must not stop the plugin. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
 }

@@ -4,7 +4,7 @@ Review Relay keeps one review per workspace root. VS Code (through the Review Re
 
 A pill above the composer of a connected agent shows how many threads are waiting, whether the review can be reached, and when a thread has had no answer for more than 10 minutes. Its popover has "Send now" and "Disconnect". `/review-relay send` and `/review-relay off` do the same. Short rows in the agent's chat confirm what happened.
 
-Setup: the plugin uses the `review-relay` binary of the Review Relay VS Code extension installed by paseo-vscode, the newest version it downloaded itself, the `review-relay` on the daemon's PATH, or a path set in the settings. It downloads only with your consent: `/review-relay install` or the button in the plugin's settings fetches the unmodified binary from Review Relay's GitHub releases, checked against SHA-256 hashes pinned in the plugin. Agents need permission to run that binary; an agent that has to ask for each run stops at a permission prompt until you answer it.
+Setup: the plugin uses the `review-relay` binary of the Review Relay VS Code extension installed by paseo-vscode, the newest version the plugin downloaded, the `review-relay` on the daemon's PATH, or a path set in the settings. It downloads only when you ask: `/review-relay install` or the button in the plugin's settings fetches the unmodified binary from Review Relay's GitHub releases, checked against SHA-256 hashes pinned in the plugin. Agents need permission to run that binary; an agent that has to ask for each run stops at a permission prompt until you answer it.
 
 Settings: the binary path, automatic or manual sending, the quiet time, and the longest wait before a message is sent.
 

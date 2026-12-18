@@ -1328,15 +1328,19 @@ test("a failed disconnect says so", async (t) => {
 });
 
 // ---------------------------------------------------------------------------------------------
-// requestFor (the agent tools' way to the review)
+// reviewFor (the agent tools' way to the review)
 
-test("requestFor sends the request over the watcher of the agent's root and returns its body", async (t) => {
+async function requestFor<T = unknown>(c: Connections, agentId: string, method: string, path: string, body?: unknown): Promise<T> {
+  return (await c.reviewFor(agentId))<T>(method, path, body);
+}
+
+test("reviewFor sends the request over the watcher of the agent's root and returns its body", async (t) => {
   const { h, c } = await connectedHarness({ overall: "overall", comments: [comment("c1")] });
   t.after(() => cleanup(h));
-  const doc = await c.requestFor<CommentsDoc>("a", "GET", "/v1/comments");
+  const doc = await requestFor<CommentsDoc>(c, "a", "GET", "/v1/comments");
   assert.deepEqual(doc, { overall: "overall", comments: [comment("c1")] });
   h.watchers[0]!.onRequest = () => ({ comment: comment("r1", { parentId: "c1", source: "agent" }) });
-  const written = await c.requestFor("a", "POST", "/v1/comments/c1/replies", { body: "done" });
+  const written = await requestFor(c, "a", "POST", "/v1/comments/c1/replies", { body: "done" });
   assert.deepEqual(written, { comment: comment("r1", { parentId: "c1", source: "agent" }) });
   assert.deepEqual(h.watchers[0]!.requests, [
     { method: "GET", path: "/v1/comments", body: undefined },
@@ -1344,26 +1348,38 @@ test("requestFor sends the request over the watcher of the agent's root and retu
   ]);
 });
 
-test("requestFor refuses an agent that is not connected", async (t) => {
+test("reviewFor refuses an agent that is not connected", async (t) => {
   const h = new Harness();
   const c = h.make();
   t.after(() => cleanup(h));
-  await assert.rejects(c.requestFor("a", "GET", "/v1/comments"), NotConnectedError);
-  await assert.rejects(c.requestFor("unknown", "GET", "/v1/comments"), NotConnectedError);
+  await assert.rejects(requestFor(c, "a", "GET", "/v1/comments"), NotConnectedError);
+  await assert.rejects(requestFor(c, "unknown", "GET", "/v1/comments"), NotConnectedError);
   assert.equal(h.watchers.length, 0);
 });
 
-test("requestFor refuses after a disconnect and when the root's watcher is gone", async (t) => {
+test("reviewFor refuses after a disconnect and when the root's watcher is gone", async (t) => {
   const { h, c } = await connectedHarness({ overall: "", comments: [] });
   assert.equal((await c.disconnect("a")).ok, true);
-  await assert.rejects(c.requestFor("a", "GET", "/v1/comments"), NotConnectedError);
+  await assert.rejects(requestFor(c, "a", "GET", "/v1/comments"), NotConnectedError);
   // A stopped plugin has no watcher, but the in-memory maps still name the agent.
   await c.stop();
-  await assert.rejects(c.requestFor("a", "GET", "/v1/comments"), NotConnectedError);
+  await assert.rejects(requestFor(c, "a", "GET", "/v1/comments"), NotConnectedError);
   t.after(() => cleanup(h));
 });
 
-test("requestFor waits for a restore that is still running", async (t) => {
+test("a review opened before a reconnect to another root refuses its later requests", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const request = await c.reviewFor("a");
+  await request("GET", "/v1/comments");
+  h.docs.set("/other-repo", { overall: "", comments: [] });
+  h.agents.records.get("a")!.snapshot.cwd = "/other";
+  assert.equal((await c.connect("a")).ok, true);
+  await assert.rejects(request("PATCH", "/v1/comments/c1", { body: "x" }), NotConnectedError);
+  assert.equal(h.watchers.some((w) => w.requests.some((r) => r.method === "PATCH")), false);
+});
+
+test("reviewFor waits for a restore that is still running", async (t) => {
   const h = new Harness();
   h.agents.records.get("a")!.snapshot.state = storedState();
   let release!: () => void;
@@ -1373,12 +1389,12 @@ test("requestFor waits for a restore that is still running", async (t) => {
   const c = h.make();
   t.after(() => cleanup(h));
   let settled = false;
-  const pending = c.requestFor<CommentsDoc>("a", "GET", "/v1/comments").then((value) => {
+  const pending = requestFor<CommentsDoc>(c, "a", "GET", "/v1/comments").then((value) => {
     settled = true;
     return value;
   });
   await h.settle();
-  assert.equal(settled, false, "requestFor ran before the scan finished");
+  assert.equal(settled, false, "the request ran before the scan finished");
   release();
   const doc = await pending;
   await h.settle();

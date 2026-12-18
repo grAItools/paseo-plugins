@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentToolContext } from "@getpaseo/plugin/server";
-import { NotConnectedError } from "./connections.ts";
-import { makeTools, NOT_CONNECTED_TEXT, toolsFor, type RequestFor, type ToolsForRequest } from "./tools.ts";
+import { NotConnectedError, type ReviewRequest } from "./connections.ts";
+import { makeTools, NOT_CONNECTED_TEXT, toolsFor, type ReviewFor, type ToolsForRequest } from "./tools.ts";
 import { METADATA_KEY, type CommentsDoc, type ReviewComment, type StoredState } from "./types.ts";
 
 const UUID = "11111111-2222-4333-8444-555555555555";
@@ -19,11 +19,12 @@ type Handler = (method: string, path: string, body?: unknown) => unknown;
 
 function harness(handler: Handler) {
   const calls: Call[] = [];
-  const requestFor: RequestFor = async (agentId, method, path, body) => {
-    calls.push({ agentId, method, path, body });
-    return handler(method, path, body);
-  };
-  const tools = makeTools(requestFor);
+  const reviewFor: ReviewFor = async (agentId) =>
+    (async (method: string, path: string, body?: unknown) => {
+      calls.push({ agentId, method, path, body });
+      return handler(method, path, body);
+    }) as ReviewRequest;
+  const tools = makeTools(reviewFor);
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   return { calls, tools, byName };
 }
@@ -86,7 +87,7 @@ test("the descriptions state zero-based lines, the resolve rule and the moving r
   });
   assert.match(byName.get("review_relay_list_comments")!.description, /zero-based/);
   assert.match(byName.get("review_relay_reply")!.description, /zero-based/);
-  assert.match(byName.get("review_relay_reply")!.description, /moves the whole thread/);
+  assert.match(byName.get("review_relay_reply")!.description, /move the whole thread/);
   assert.match(byName.get("review_relay_add_comment")!.description, /zero-based/);
   assert.match(byName.get("review_relay_resolve")!.description, /when the user asks/);
   assert.match(byName.get("review_relay_edit_comment")!.description, /source is "agent"/);
@@ -298,10 +299,10 @@ test("a subagent is refused without any request", async () => {
 });
 
 test("an unconnected agent is refused with the connect hint, on reads and writes", async () => {
-  const requestFor: RequestFor = async () => {
+  const reviewFor: ReviewFor = async () => {
     throw new NotConnectedError();
   };
-  const tools = makeTools(requestFor);
+  const tools = makeTools(reviewFor);
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
   const read = await byName.get("review_relay_list_comments")!.execute({}, context("a"));
   assert.deepEqual(read, { isError: true, text: NOT_CONNECTED_TEXT });
@@ -310,10 +311,11 @@ test("an unconnected agent is refused with the connect hint, on reads and writes
 });
 
 test("a failed request is reported as an error with its message", async () => {
-  const requestFor: RequestFor = async () => {
-    throw new Error('POST /v1/comments failed with HTTP 400: invalid JSON: unknown field "source"');
-  };
-  const byName = new Map(makeTools(requestFor).map((tool) => [tool.name, tool]));
+  const reviewFor: ReviewFor = async () =>
+    (async () => {
+      throw new Error('POST /v1/comments failed with HTTP 400: invalid JSON: unknown field "source"');
+    }) as ReviewRequest;
+  const byName = new Map(makeTools(reviewFor).map((tool) => [tool.name, tool]));
   const result = await byName.get("review_relay_add_comment")!.execute({ path: "src/a.ts", line: 1, body: "x" }, context("a"));
   assert.equal(result.isError, true);
   assert.match(result.text!, /HTTP 400: invalid JSON/);
@@ -341,7 +343,9 @@ function openRequest(overrides: Partial<ToolsForRequest> = {}): ToolsForRequest 
 }
 
 test("toolsFor returns the tools only for an interactive, tool-capable, connected agent", () => {
-  const tools = makeTools(async () => null);
+  const tools = makeTools(async () => {
+    throw new NotConnectedError();
+  });
   assert.equal(toolsFor(openRequest(), tools), tools);
   assert.deepEqual(toolsFor(openRequest({ purpose: "history" }), tools), []);
   assert.deepEqual(toolsFor(openRequest({ capabilities: { tools: false } }), tools), []);

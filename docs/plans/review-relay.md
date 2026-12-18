@@ -386,7 +386,7 @@ Found by the end-to-end test ([review-relay-e2e.md](review-relay-e2e.md)) and me
 
 ## 0.2.0
 
-Designed in [review-relay-0.2.md](review-relay-0.2.md), which also records what was built and how it differs:
+Designed in [review-relay-0.2.md](review-relay-0.2.md), which also records what was built and where the build departs from it:
 - Agent tools: a connected agent gets `review_relay_list_comments`, `review_relay_reply`, `review_relay_add_comment`, `review_relay_resolve` and `review_relay_edit_comment`, so it can answer without a shell command or a permission prompt. The messages name both the tools and the command line, since an agent on a provider without tools, or not yet reopened with them, still uses the CLI.
 - Binary download: `/review-relay install` or the settings button downloads the pinned Review Relay release, checked against SHA-256 hashes in `server/pin.ts`. Nothing downloads without one of them. The lookup tries the downloads after the VS Code extension and before `PATH`.
 - The watcher's error rows show the server's `error` text.
