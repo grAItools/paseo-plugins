@@ -47,6 +47,11 @@ function ReviewRelayPopover({ agentId, theme, close }: PluginComposerPillPopover
     },
     onSettled: () => void status.refetch(),
   });
+  // Each press starts from a clean slate: an older action's error would describe a state that is gone.
+  const run = (mutation: { mutate: () => void }) => {
+    for (const other of [submitMutation, reviewMutation, disconnectMutation]) other.reset();
+    mutation.mutate();
+  };
   const data = status.data;
   const colors = theme.colors;
   const size = theme.fontSize?.base ?? 14;
@@ -88,10 +93,10 @@ function ReviewRelayPopover({ agentId, theme, close }: PluginComposerPillPopover
       {data ? (
         <View style={{ flexDirection: "row", gap: 6 }}>
           {/* Leaving Review mode submits the review. */}
-          <Pressable disabled={busy || !review} onPress={() => submitMutation.mutate()} style={segment(!review)}>
+          <Pressable disabled={busy || !review} onPress={() => run(submitMutation)} style={segment(!review)}>
             <Text style={{ color: review ? colors.foreground : colors.accentForeground, fontSize: small }}>Immediate</Text>
           </Pressable>
-          <Pressable disabled={busy || review} onPress={() => reviewMutation.mutate()} style={segment(review)}>
+          <Pressable disabled={busy || review} onPress={() => run(reviewMutation)} style={segment(review)}>
             <Text style={{ color: review ? colors.accentForeground : colors.foreground, fontSize: small }}>Review</Text>
           </Pressable>
         </View>
@@ -112,13 +117,13 @@ function ReviewRelayPopover({ agentId, theme, close }: PluginComposerPillPopover
         <Text style={{ color: colors.statusDanger, fontSize: small }}>{String(status.error)}</Text>
       ) : null}
       {send ? (
-        <Pressable disabled={busy} onPress={() => submitMutation.mutate()} style={[button, busy && { opacity: 0.5 }]}>
+        <Pressable disabled={busy} onPress={() => run(submitMutation)} style={[button, busy && { opacity: 0.5 }]}>
           <Text style={{ color: colors.foreground, fontSize: small }}>{submitMutation.isPending ? "Sending..." : send}</Text>
         </Pressable>
       ) : null}
       <Pressable
         disabled={busy}
-        onPress={() => disconnectMutation.mutate()}
+        onPress={() => run(disconnectMutation)}
         style={[button, disconnectMutation.isPending && { opacity: 0.5 }]}
       >
         <Text style={{ color: colors.foreground, fontSize: small }}>

@@ -140,6 +140,8 @@ async function main() {
   await idle().catch(() => undefined);
 
   // Leaving Review mode with the switch is a submit too (plan decision 2).
+  if (!(await browser.find("^Disconnect$"))) await browser.click("^Review · \\d+ waiting$");
+  await until("popover", () => browser.find("^Disconnect$"), 10_000, 300);
   await browser.click("^Review$");
   await pill("^Review · \\d+ pending$");
   const beforeSwitch = (await notifications(a)).length;
