@@ -33,7 +33,8 @@ The pill switches modes and sends. The quiet timer, its maximum wait, the 60-sec
 ## Changes
 
 - `server/types.ts`: `StoredState.mode?: "immediate" | "review"` (absent is Immediate); `ConnectionsDeps.settings` and `Clock.setInterval`/`clearInterval` removed.
-- `server/paseo-ports.ts`: the schema accepts `mode`.
+- `server/types.ts`: `PendingMessage.unconfirmed?: { mode? }`, written with the state before a send and cleared by one more write after it succeeds. A read that finds a marked message missing from the queue treats it as never sent: its threads and overall comment count as unsent again and the mode it replaced comes back. This covers a crash between the write and the send, and a failed send whose rollback write failed too, across restarts.
+- `server/paseo-ports.ts`: the schema accepts `mode` and `pending.unconfirmed`.
 - `server/decide.ts`: `unansweredMinutes` removed.
 - `server/connections.ts`:
   - removed: `QuietTimer`, `armQuiet`, `cancelQuiet`, `retryTick`, `syncRetryInterval`, `RETRY_INTERVAL_MS`, `settingsChanged`, `previousMode`, `dueForRetry`;
@@ -60,7 +61,7 @@ The pill switches modes and sends. The quiet timer, its maximum wait, the 60-sec
   - step 1: submit before connecting, submit with nothing waiting;
   - step 2: a comment is sent within a few seconds; Review holds two comments, the status says Review and 2 unsent, Submit sends one message with both and the mode returns to Immediate; the tool checks run in Review mode instead of manual mode; merge and held-after-Stop as today, with Submit in place of Send now;
   - step 3: the comment before the archive is made in Review mode, so it is still waiting when B connects.
-- UI smoke test (`e2e/ui.mjs`, about 2 minutes): headless Firefox over WebDriver BiDi drives the throwaway daemon's built-in web app (`features.webUi.enabled`) with one Claude Haiku agent; 12 checks, passed 12/12. Details in [review-relay-e2e.md](review-relay-e2e.md#ui-smoke-test-03). The screenshots showed the pill cutting labels longer than about 18 characters, hence the shorter labels.
+- UI smoke test (`e2e/ui.mjs`, about 2 minutes): headless Firefox over WebDriver BiDi drives the throwaway daemon's built-in web app (`features.webUi.enabled`) with one Claude Haiku agent; 13 checks after the review (the Immediate press was added), passed 13/13. Details in [review-relay-e2e.md](review-relay-e2e.md#ui-smoke-test-03). The screenshots showed the pill cutting labels longer than about 18 characters, hence the shorter labels.
 
 ## Known limit
 
@@ -87,7 +88,8 @@ A smaller fix, not planned: in Review mode, `review_relay_list_comments` could l
   - `submit` used the agent entry read before the chain; the cached mode is now resynced from the stored state on every read; `startReview` writes its row only to a live agent.
   - e2e: the seeded settings use a distinctive binary path, so the check shows the seeded file was read; step 3 submits for the archived agent, so "no message" and "no row" test the archive handling.
 - In-house reviewers (Kimi on the send logic, GLM on the client and e2e), on the code:
-  - A send that failed twice, and whose rollback write failed too, left the state claiming a message that never went: the next read finds it missing from the queue, restores the old mode and marks its threads and overall comment unsent.
+  - A send that failed twice, and whose rollback write failed too, left the state claiming a message that never went; so did a crash between the state write and the send. A first fix kept a marker in memory, which a restart lost (Kimi, second pass): the mark is now stored with the message (`pending.unconfirmed`), so the next read, after a restart too, finds it missing from the queue, restores the old mode and marks its threads and overall comment unsent. A send that succeeded costs one more state write.
+  - A lost replacement (`supersedes`) that mentioned the overall comment left its hash advanced, so the overall change was never offered again: it now counts as unsent.
   - A takeover that failed after the new agent's start message went out left that message queued: it is withdrawn.
   - Disconnect swallowed a failed withdrawal: a row now says the last message may still arrive.
   - Starting a review treated a queue that couldn't be read as "nothing held", and a withdrawal that threw still reported "Review started": both now fail the start and leave Immediate mode.

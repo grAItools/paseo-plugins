@@ -39,6 +39,12 @@ export interface PendingMessage {
   sentAt: number;
   /** An older message of ours that this one replaces and that still has to be withdrawn. */
   supersedes?: string;
+  /**
+   * Written with the state, before the send; cleared once the send succeeded. A message still
+   * marked and not in the queue may never have gone out: its threads are sent again and `mode`, the
+   * mode before it (absent: Immediate), comes back.
+   */
+  unconfirmed?: { mode?: SendMode };
 }
 
 export interface StoredState {

@@ -22,6 +22,7 @@ const PendingMessageSchema = z.object({
   overall: z.boolean(),
   sentAt: z.number(),
   supersedes: z.string().optional(),
+  unconfirmed: z.object({ mode: z.enum(["immediate", "review"]).optional().catch(undefined) }).optional(),
 });
 
 const StoredStateSchema = z.object({

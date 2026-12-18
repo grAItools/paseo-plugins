@@ -1640,3 +1640,95 @@ test("a comment change that can't be read offers Retry in Immediate mode", async
   assert.deepEqual(await c.submit("a"), { ok: true, sent: 1 });
   assert.match(record.sends.at(-1)!.text, /body c2/);
 });
+
+test("a message stored but never sent is undone by a restore, the mode included", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.startReview("a");
+  h.setDoc("", [comment("c1")]);
+  record.failSends = 2;
+  record.failStateAttempts.add(record.stateAttempts + 2); // the rollback write fails too
+  assert.equal((await c.submit("a")).ok, false);
+  await c.stop(); // before any read could undo it
+  const restored = h.make();
+  await restored.ensureRestored();
+  await h.settle();
+  const status = await restored.status("a");
+  assert.deepEqual([status.mode, status.unsent], ["review", 1]);
+  assert.equal(record.snapshot.state!.pending, undefined);
+  assert.deepEqual(await restored.submit("a"), { ok: true, sent: 1 });
+  assert.match(record.sends.at(-1)!.text, /body c1/);
+});
+
+test("a crash between the state write and the send sends the threads on restore", async (t) => {
+  const h = new Harness();
+  const record = h.agents.records.get("a")!;
+  record.snapshot.state = storedState({
+    notified: { [key("c1")]: START },
+    pending: { messageId: "m9", keys: [key("c1")], overall: false, sentAt: START, unconfirmed: {} },
+  });
+  h.setDoc("", [comment("c1")]);
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.ensureRestored();
+  await h.settle();
+  assert.equal(record.sends.length, 1);
+  assert.match(record.sends[0]!.text, /body c1/);
+  assert.equal(record.snapshot.state!.pending!.unconfirmed, undefined);
+});
+
+test("a failed repair write keeps the mark, and the next read repairs", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.startReview("a");
+  h.setDoc("", [comment("c1")]);
+  record.failSends = 2;
+  record.failStateAttempts.add(record.stateAttempts + 2);
+  assert.equal((await c.submit("a")).ok, false);
+  record.failStateAttempts.add(record.stateAttempts + 1); // the repair write
+  await assert.rejects(c.status("a"));
+  assert.ok(record.snapshot.state!.pending!.unconfirmed);
+  const status = await c.status("a");
+  assert.deepEqual([status.mode, status.unsent], ["review", 1]);
+});
+
+test("a queued message whose confirming write failed is confirmed by the next read", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a"); // settles the delivered start message
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  record.failStateAttempts.add(record.stateAttempts + 2); // the write after the send
+  assert.deepEqual(await c.submit("a"), { ok: true, sent: 1 });
+  assert.ok(record.snapshot.state!.pending!.unconfirmed);
+  await c.status("a");
+  assert.equal(record.snapshot.state!.pending!.unconfirmed, undefined);
+  assert.equal(record.sends.length, 2);
+});
+
+test("a lost replacement that mentioned the overall comment leaves it unsent", async (t) => {
+  // M1 carries c1 and is queued; M2 replaced it with an overall change, but was never sent. Meanwhile
+  // the agent answered c1. The overall change must not be counted as sent.
+  const h = new Harness();
+  const record = h.agents.records.get("a")!;
+  record.queue.push({ id: "m1", state: "queued" });
+  record.snapshot.state = storedState({
+    notified: { [key("c1")]: START },
+    overallHash: hashText("new overall"),
+    pending: { messageId: "m2", keys: [key("c1")], overall: true, sentAt: START, supersedes: "m1" },
+  });
+  h.setDoc("new overall", [comment("c1"), comment("r1", { parentId: "c1", source: "agent", author: "agent" })]);
+  const c = h.make();
+  t.after(() => cleanup(h));
+  await c.ensureRestored();
+  await h.settle();
+  // An overall-only change waits for a submit in Immediate mode.
+  assert.equal((await c.status("a")).overallUnsent, true);
+  await c.submit("a");
+  assert.match(record.sends.at(-1)!.text, /The overall comment changed/);
+});

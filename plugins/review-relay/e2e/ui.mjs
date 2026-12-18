@@ -102,8 +102,10 @@ async function main() {
   const first = await pill("^Review · \\d+ waiting$");
   check("1 the pill shows for the connected agent", first?.text === "Review · 0 waiting", first?.text ?? "no pill");
   check("1 the pill's label is not cut", first && !first.cut);
-  check("1 the plugin's chat rows render", (await browser.text()).includes("Connected to Review Relay at") &&
-    !(await browser.text()).includes("Plugin timeline item unavailable"));
+  // The row can render a moment after the pill.
+  const rows = await until("chat rows", async () => (await browser.text()).includes("Connected to Review Relay at"), 15_000, 500)
+    .catch(() => false);
+  check("1 the plugin's chat rows render", rows && !(await browser.text()).includes("Plugin timeline item unavailable"));
 
   // The pill can re-render under the first click as the agent's turn ends: press again if no popover.
   let popover = null;

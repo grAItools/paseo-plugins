@@ -44,11 +44,6 @@ interface AgentConnection {
   failing: boolean;
   /** The stored mode, cached so a comment event needs no agent read in Review mode. */
   mode: SendMode;
-  /**
-   * A message whose send failed and whose rollback write failed too: the stored state still claims
-   * it. When it is not in the queue, `currentState` undoes the claim like a lost replacement.
-   */
-  unconfirmed?: { messageId: string; mode: SendMode | undefined };
   lastError: string | null;
 }
 
@@ -733,17 +728,26 @@ export class Connections {
       const pending = state.pending;
       const queue = await this.deps.agents.queueList(agentId);
       const replacementQueued = queue.some((item) => item.id === pending.messageId);
-      // A send that threw but reached the queue: the stored claim is right after all.
-      if (replacementQueued && agent?.unconfirmed?.messageId === pending.messageId) delete agent.unconfirmed;
       if (pending.supersedes && replacementQueued) {
         try {
           await this.deps.agents.withdraw(agentId, pending.supersedes);
           const settledPending = { ...pending, keys: [...pending.keys] };
           delete settledPending.supersedes;
+          delete settledPending.unconfirmed;
           state = { ...state, pending: settledPending };
           await this.deps.agents.setState(agentId, state);
         } catch (error) {
           this.deps.log(`finishing withdrawal for ${agentId} failed: ${errorText(error)}`);
+        }
+      } else if (replacementQueued && pending.unconfirmed) {
+        // It went out, but the write that said so did not happen.
+        const confirmed = { ...pending, keys: [...pending.keys] };
+        delete confirmed.unconfirmed;
+        state = { ...state, pending: confirmed };
+        try {
+          await this.deps.agents.setState(agentId, state);
+        } catch (error) {
+          this.deps.log(`confirming the message of ${agentId} failed: ${errorText(error)}`);
         }
       } else if (!replacementQueued) {
         const supersededQueued =
@@ -753,18 +757,18 @@ export class Connections {
         state = supersededQueued
           ? { ...state, pending: { messageId: pending.supersedes!, keys: [...pending.keys], overall: pending.overall, sentAt: pending.sentAt } }
           : withoutPending(state);
-        const unconfirmed = agent?.unconfirmed?.messageId === pending.messageId ? agent.unconfirmed : undefined;
+        const unconfirmed = pending.unconfirmed;
         if (unconfirmed) {
-          // The send threw and its rollback write failed: undo what the write claimed.
-          delete agent!.unconfirmed;
+          // The send may never have happened (a crash, or a failed send whose rollback failed too):
+          // undo what the state written before it claimed, the mode included.
           state = withMode(state, unconfirmed.mode ?? "immediate");
-          agent!.mode = unconfirmed.mode ?? "immediate";
-          if (pending.overall) state.overallHash = "";
+          if (agent) agent.mode = unconfirmed.mode ?? "immediate";
         }
         if (pending.supersedes || unconfirmed) {
           // M2 may never have reached the queue. Remove M2's claimed notifications so the next
           // decision sends every one of its keys again; a duplicate is safer than a lost thread.
           for (const key of pending.keys) delete state.notified[key];
+          if (pending.overall) state.overallHash = "";
           // A status poll can be the caller: the pill then offers Retry. In Immediate mode the next
           // change sends them too.
           if (agent) agent.needsResend = true;
@@ -893,6 +897,7 @@ export class Connections {
           overall: allOverall,
           sentAt: now,
           ...(merge ? { supersedes: merge.messageId } : {}),
+          unconfirmed: previous.mode ? { mode: previous.mode } : {},
         },
       }, mode);
       const selected = new Set(allKeys);
@@ -923,8 +928,8 @@ export class Connections {
         try {
           await this.deps.agents.setState(agentId, withdrawFirst ? withoutMessage(previous, merge!) : previous);
         } catch (rollbackError) {
+          // `next` still marks the message unconfirmed: the next read finds it missing and undoes it.
           this.deps.log(`send rollback failed for ${agentId}: ${errorText(rollbackError)}`);
-          agent.unconfirmed = { messageId, mode: previous.mode };
         }
         return this.deliveryFailed(agentId, errorText(error));
       }
@@ -932,15 +937,24 @@ export class Connections {
       agent.failing = false;
       agent.lastError = null;
       if (mode !== undefined) agent.mode = mode;
-      if (merge) {
+      let superseded = merge && !withdrawFirst;
+      if (superseded) {
         try {
-          if (!withdrawFirst) await this.deps.agents.withdraw(agentId, merge.messageId);
-          const pending = { ...next.pending! };
-          delete pending.supersedes;
-          await this.deps.agents.setState(agentId, { ...next, pending });
+          await this.deps.agents.withdraw(agentId, merge!.messageId);
+          superseded = false;
         } catch (error) {
+          // `supersedes` stays, so the next read finishes the withdrawal.
           this.deps.log(`withdrawing superseded message for ${agentId} failed: ${errorText(error)}`);
         }
+      }
+      const confirmed = { ...next.pending!, keys: [...next.pending!.keys] };
+      delete confirmed.unconfirmed;
+      if (!superseded) delete confirmed.supersedes;
+      try {
+        await this.deps.agents.setState(agentId, { ...next, pending: confirmed });
+      } catch (error) {
+        // The mark stays: the next read clears it if the message is queued, or sends its threads again.
+        this.deps.log(`confirming the message of ${agentId} failed: ${errorText(error)}`);
       }
       return { ok: true, reported: false, forgotten: false, messageId };
     } catch (error) {
