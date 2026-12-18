@@ -88,6 +88,15 @@ nothing. Every package in `package-lock.json` is a dev dependency, used for type
   advisory, add it there with the reason it does not affect the plugins and a review date at most three months away,
   or fix it. Remove an entry once the advisory is no longer reported.
 
+## Workflows
+
+The `workflows` workflow runs [actionlint](https://github.com/rhysd/actionlint) and [zizmor](https://docs.zizmor.sh/) on
+pull requests and pushes to `main` that change `.github/`. It is not a required check, because it runs only for those
+changes; a pull request that changes `.github/` should not be merged while it fails. Dependabot updates the actions it
+uses, but not actionlint and zizmor: both are release binaries pinned in the workflow by version and SHA-256, and are
+bumped by hand. Pin every action by its full commit SHA, with the version in a comment, and check out with
+`persist-credentials: false`.
+
 ## Security
 
 Vulnerability reports go through GitHub's private reporting, as [.github/SECURITY.md](../.github/SECURITY.md) says. Fix
@@ -134,7 +143,7 @@ Each plugin is released on its own:
 2. Move the plugin's `Unreleased` changelog entries into a dated section for the new version.
 3. Run `npm run check`. For review-relay, also run its [end-to-end
    test](../plugins/review-relay/README.md#end-to-end-test).
-4. Open a pull request; it is squash-merged.
+4. Open a pull request, filling in the template; it is squash-merged.
 5. Fetch and switch to the merge commit, then run `npm run release:check -- <id>`. Check that the `check` and `audit`
    workflows passed on that commit.
 6. Create and push an annotated `<id>-v<version>` tag on that commit.
