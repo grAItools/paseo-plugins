@@ -1,4 +1,4 @@
-// Pure notification logic (plan: "Terms", "Notifications"). No I/O, no clock.
+// Pure notification logic (dev/docs/review-relay/design.md, "Terms" and "Sending"). No I/O, no clock.
 import { createHash } from "node:crypto";
 import type { CommentsDoc, ReviewComment, StoredState, WaitingThread } from "./types.ts";
 

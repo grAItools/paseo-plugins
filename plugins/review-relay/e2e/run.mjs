@@ -2,7 +2,7 @@
 // End-to-end tests of the review-relay plugin in a temporary Paseo daemon. Run by hand, never in CI:
 //   node plugins/review-relay/e2e/run.mjs
 // Needs the Paseo desktop app running (for its bundled CLI), ~/.local/bin/review-relay and a Claude
-// login. Plan, isolation rules and pass criteria: dev/docs/plans/review-relay-e2e.md.
+// login. Plan, isolation rules and pass criteria: dev/docs/review-relay/e2e.md.
 import { execFileSync } from "node:child_process";
 import { createServer } from "node:http";
 import { DatabaseSync } from "node:sqlite";

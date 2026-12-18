@@ -1,4 +1,4 @@
-// One `review-relay attach` child per root (plan: "Watchers, one per root"; F2).
+// One `review-relay attach` child per root (dev/docs/review-relay/design.md, "Watchers"; F2).
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import type { ChildProcess } from "node:child_process";
 import type { EventEmitter } from "node:events";

@@ -4,25 +4,23 @@ A Paseo plugin for Claude Code agents with two switches: the **entrypoint label*
 `CLAUDE_CODE_ENTRYPOINT=Paseo`, and the **usage guard**, which pauses running Claude agents before the usage limit and
 restarts them after the reset. The guard is described in its own section below.
 
-## Why
+This document describes how the plugin works now. The reasons for each choice are in the [decision
+records](README.md#decision-records).
 
-Users report that `sdk-*` sessions, which is how Paseo drives Claude Code, use up the subscription's 5-hour window
-faster than other entrypoints (anthropics/claude-code#97074; no explanation from Anthropic there when this was written).
-`Paseo` is a truthful name for the client. The plugin never claims to be another client. The label is off by
-default, because Anthropic has not said whether custom values are acceptable.
+## Entrypoint label
 
-## Behaviour
+Why the label exists and why it is off by default: [ADR 0001](adr/0001-label-sessions-as-paseo.md).
 
 While the switch is on, `agent.open.before` adds `CLAUDE_CODE_ENTRYPOINT=Paseo` for provider `claude` and keeps the rest
-of the environment, so other plugins can add variables there too. Checked on 2026-12-02 with Auto Compact for Claude:
-a new session had the label and that plugin's `CLAUDE_CODE_PLUGIN_DIRS`.
+of the environment, so other plugins can add variables there too. Checked on 2026-12-02 with Auto Compact for Claude: a
+new session had the label and that plugin's `CLAUDE_CODE_PLUGIN_DIRS`.
 
-- The hook is registered only while the switch is on. Adding or removing it makes Paseo reopen every open session before
-  its next prompt, which ends the crons, wake-ups and background work of that session. The same happens on a plugin
-  start, stop or reload while the label is on. Running turns are not interrupted.
-- The hook is added 2 s after the plugin starts, because the daemon can miss one added while the plugin is loading.
-  If `label on` is missing from the log after a start, toggle the switch.
-- In both `sdk-cli` to `Paseo` reopens found in the transcripts on 2026-12-02, the earlier prefix was read from the cache.
+- The hook is registered only while the switch is on, and added 2 s after the plugin starts ([ADR
+  0003](adr/0003-open-hook-only-while-label-on.md)). Turning the switch on or off, and a plugin start, stop or reload
+  while the label is on, reopen every open session. If `label on` is missing from the log after a start, toggle the
+  switch.
+- In both `sdk-cli` to `Paseo` reopens found in the transcripts on 2026-12-02, the earlier prefix was read from the
+  cache.
 - **The auto-compact window.** In Claude Code 2.1.334's code the default of about 400k tokens applies only to known
   entrypoints, so a custom label may lose it. This was read, not measured. An `autoCompactWindow` set for each model in
   `~/.claude/settings.json` should not be affected.
@@ -33,13 +31,14 @@ a new session had the label and that plugin's `CLAUDE_CODE_PLUGIN_DIRS`.
 
 A `defineSettings` document in host scope: `labelEnabled` (false) and the guard's keys, below. Only client code can
 write settings, so a small settings screen edits it. The version is still 1: settings saved by 0.1.x have three more
-keys, which the schema drops, and the guard's keys have defaults, so a saved label choice survives both updates.
-Settings that are invalid when read leave the label as it is, off after a start.
+keys, which the schema drops ([ADR 0004](adr/0004-remove-idle-compaction.md)), and the guard's keys have defaults, so a
+saved label choice survives both updates. Settings that are invalid when read leave the label as it is, off after a
+start.
 
 ## Usage guard (0.3.0, subagents and compaction reserve in 0.4.0)
 
 The goal: running Claude agents should not hit the subscription's 5-hour or weekly limit mid-turn, and should carry on
-by themselves after the reset, at as low a cost as possible.
+by themselves after the reset, at as low a cost as possible. The decisions behind it are ADRs 0005 to 0012.
 
 ### Reading usage without disturbing anyone
 
@@ -57,9 +56,9 @@ query, after its first API response (read in `@getpaseo/server` 0.19.3: `claude-
   while agents run the guard costs at most one usage request every five minutes, and the call also refreshes the other
   automatic usage sources. A polled reading is taken as up to five minutes old. A poll that fails or has no Claude
   report (Paseo backs off after a 429) keeps the last reading, which then ages into the warning below.
-- A push stamps the whole report as fresh, though Claude Code's event names one window; the other window's numbers
-  may be older than they look, by up to the five-minute poll.
-- Running `/usage` in an agent was rejected: it would add a turn to an agent that is working.
+- A push stamps the whole report as fresh, though Claude Code's event names one window; the other window's numbers may
+  be older than they look, by up to the five-minute poll.
+- Why the guard reads Paseo's cache and not `/usage`: [ADR 0006](adr/0006-read-usage-from-paseo.md).
 
 Several Claude logins: each window keeps the fullest login, so all agents pause for the first login to run out. The
 merged reading is as old as its oldest login, so a login whose pushes stopped makes the guard poll, and does not leave
@@ -72,35 +71,26 @@ divided by the time since the window began, and a least-squares slope over the l
 at least five. Usage comes in whole percents, so a short slope alone read 0 %/min in a live check while three agents
 were working.
 
-- **Adaptive** (default): the threshold is `100 − r × (age of the reading + 5 min of wind-down) − (1 + 0.5 × running agents and subagents)%`,
-  the margin capped at 5%, the threshold held between 50% and 98%. When the reset comes more than 50 minutes after the
-  agents stop (now plus the wind-down), the reserve also keeps one compaction for each running agent and subagent,
-  each costing 2 minutes of its share of the burn rate: `agents × (r / agents) × 2 min`, that is `2 min × r`, since
-  the rate already grows with the number of agents. Subagents are stopped rather than compacted; their share stays as
-  margin. In a long pause the caches expire and the agents are compacted (by
-  `compactBeforePause`, or by Auto Compact for Claude after 55 idle minutes), which uses the window too. The 2 min come
-  from 113 compactions in this host's transcripts (2026-12-04 to 11), weighted by API price (input 1, cache write 1.25,
-  cache read 0.1, output 5): a compaction reads the whole context (median 309k tokens, p90 371k) and writes a summary
-  (median 4.4k tokens), which with a cold cache costs up to 1.7 minutes (p90) of an active agent (median 234k weighted
-  tokens a minute), and with a warm one about 0.25. The status shows this part of the reserve. The guard pauses when the usage reaches it and the
-  projected run-out comes before the reset (or the usage is at 98%).
+- **Adaptive** (default): the threshold is `100 − r × (age of the reading + 5 min of wind-down) − (1 + 0.5 × running
+  agents and subagents)%`, the margin capped at 5%, the threshold held between 50% and 98%. When the reset comes more
+  than 50 minutes after the agents stop (now plus the wind-down), the reserve also keeps one compaction for each running
+  agent and subagent, each costing 2 minutes of its share of the burn rate: `agents × (r / agents) × 2 min`, that is `2
+  min × r`, since the rate already grows with the number of agents. Subagents are stopped rather than compacted; their
+  share stays as margin. Where the 2 min come from: [ADR 0012](adr/0012-reserve-a-compaction-per-agent.md). The status
+  shows this part of the reserve. The guard pauses when the usage reaches the threshold and the projected run-out comes
+  before the reset (or the usage is at 98%). Why it is adaptive: [ADR 0007](adr/0007-adaptive-threshold.md).
 - **Fixed**: pauses at the percent set: the screen offers 70–97%, the settings accept 50–99%.
 
 Both need work, and the reset more than five minutes away. Work counts as running Claude agents plus running Claude
 subagents (see below); with neither, usage that grew by a percent or more between readings taken more than two minutes
-after the last visible work counts as one agent. A reading older than 15 minutes, or none,
-pauses nothing: the guard notifies at most every 30 minutes instead.
-
-Stopping as late as is safe matters: the prompt cache lives at most an hour, so the shorter the pause, the likelier a
-warm cache at the restart.
+after the last visible work counts as one agent. A reading older than 15 minutes, or none, pauses nothing: the guard
+notifies at most every 30 minutes instead.
 
 ### Background subagents
 
 Claude Code's background subagents (the Agent tool with `run_in_background`) and workflows outlive the turn that started
-them. Their agent is `idle` in Paseo while they use the limit, and when one finishes, its notification starts a new turn.
-On 2026-12-09, 10 and 11 this overran the limit with the guard on: the parents sat idle between turns, so the guard saw no
-running agent and paused late (at 100% and 98%), or it paused on time but the subagents ran on after the parents' turns
-ended. On 2026-12-11 an agent even launched a new background subagent 24 s after the wrap-up message.
+them. Their agent is `idle` in Paseo while they use the limit, and when one finishes, its notification starts a new
+turn. The overruns that led to this section: [ADR 0011](adr/0011-count-and-stop-background-subagents.md).
 
 - Paseo keeps them apart from `backgroundWork`, which lists only shells and monitors (0.19.3 and 0.20.3)
   (`providers/claude/background-work.js` drops the subagent and workflow task types). The guard follows
@@ -113,27 +103,28 @@ ended. On 2026-12-11 an agent even launched a new background subagent 24 s after
   missed is dropped after six silent hours, or when its parent is closed or gone.
 - The wrap-up message asks the agent to stop its background agents, workflows and monitors (TaskStop) and to start none.
   Plugins cannot stop a subagent themselves: Paseo's background-work stop covers shells only.
-- `stopIdleWithSubagents` (on): at the pause, an idle agent with running subagents gets the wrap-up message, queued, which
-  starts a turn. During the pause, an idle agent whose subagents still run gets it again: at once for a subagent started
-  after its last wrap-up message, and once per pause, three minutes after that message, for older subagents it did not
-  stop. Not in the last two minutes before the reset, and not for an agent whose own turn met the limit.
+- `stopIdleWithSubagents` (on): at the pause, an idle agent with running subagents gets the wrap-up message, queued,
+  which starts a turn. During the pause, an idle agent whose subagents still run gets it again: at once for a subagent
+  started after its last wrap-up message, and once per pause, three minutes after that message, for older subagents it
+  did not stop. Not in the last two minutes before the reset, and not for an agent whose own turn met the limit.
 - With nothing visible running, the guard keeps reading Paseo's cache for an hour after the last turn or subagent, after
   the guard is switched on, and after a pause ends: at most one usage request every five minutes, as while agents run,
   and none during a pause.
 
 ### Pausing
 
-Paseo has no cancel for plugins, and turn hooks only notify, so a turn cannot be blocked. What the guard does:
+Paseo has no cancel for plugins, and turn hooks only notify, so a turn cannot be blocked ([ADR
+0005](adr/0005-pause-by-asking-agents-to-wrap-up.md)). What the guard does:
 
 - Each running Claude agent gets a wrap-up message as a **steer** into its turn: finish the step, leave the work
   resumable, end the turn. It gets the marker `claudeEnhancements.pause` in its metadata, with the window, the reset and
   the phase (`stopping`, `compacting`, `paused`).
-- **Idle agents get nothing,** except those with running background subagents (above). A message would start a turn,
-  and pay the prefill the guard exists to save.
+- **Idle agents get nothing,** except those with running background subagents (above). A message would start a turn, and
+  pay the prefill the guard exists to save.
 - **An agent waiting for a permission is marked, not steered.** In 0.19.3 a steer from a plugin denies the agent's
   pending permission requests (`session.js` sets `clearPendingPermissions`; the Claude provider's `steerActiveTurn`
-  calls `denyPendingPermissionsSupersededBySteer`). The guard steers it at the first tick after the request is
-  answered, if its turn is still running.
+  calls `denyPendingPermissionsSupersededBySteer`). The guard steers it at the first tick after the request is answered,
+  if its turn is still running.
 - A turn that starts during the pause gets the same steer, unless `steerNewTurns` is off. Not in the last two minutes
   before the reset, where a new turn is most likely a resume, for example from Usage Auto Resume, and not within three
   minutes of the agent's last wrap-up message. In Paseo 0.19.3 a steer into a running turn joins it, and starts no turn;
@@ -153,43 +144,44 @@ Paseo has no cancel for plugins, and turn hooks only notify, so a turn cannot be
   (`agent-manager.js` `steerOrReplaceActiveTurn`). No healthy turn was seen to reach that path, but it is an interrupt.
 - Each agent's step is attempted on its own: one that cannot be reached is logged and does not stop the others.
 
-The markers make the pause survive a plugin reload: at start the guard rebuilds it from them, also when its reset
-passed while the plugin was down; the next tick then lifts it.
+The markers make the pause survive a plugin reload ([ADR 0008](adr/0008-keep-the-pause-in-agent-metadata.md)): at start
+the guard rebuilds it from them, also when its reset passed while the plugin was down; the next tick then lifts it.
 
 ### Restarting
 
-A minute after the reset, the guard lifts the pause. With `restartEnabled` (default on), it first reads Paseo's cache:
-all agents are paused, so nothing pushed a reading. Without a reading the pause stays and the guard retries each minute,
-with a notification at most every 30 minutes. With the weekly window below `weeklyRestartBlockPct` (95% by default,
-"Never" is 100), each marked agent that is idle, failed or closed gets `restartMessage`, queued, 30 s apart, and loses
-its marker once the message is sent. A marked agent that is running again, or gone, loses its marker without a message.
-A marked agent whose turn starts outside the wrap-up window (after the reset, in the last two minutes before it, or with
-`steerNewTurns` off) was resumed by someone else and loses its marker, so it does not get a second prompt.
+A minute after the reset, the guard lifts the pause ([ADR 0009](adr/0009-restart-with-a-queued-message.md)). With
+`restartEnabled` (default on), it first reads Paseo's cache: all agents are paused, so nothing pushed a reading. Without
+a reading the pause stays and the guard retries each minute, with a notification at most every 30 minutes. With the
+weekly window below `weeklyRestartBlockPct` (95% by default, "Never" is 100), each marked agent that is idle, failed or
+closed gets `restartMessage`, queued, 30 s apart, and loses its marker once the message is sent. A marked agent that is
+running again, or gone, loses its marker without a message. A marked agent whose turn starts outside the wrap-up window
+(after the reset, in the last two minutes before it, or with `steerNewTurns` off) was resumed by someone else and loses
+its marker, so it does not get a second prompt.
 
 When the restart is skipped (switch off, weekly window too full) or its message fails, the marker becomes `held`. A held
 agent is restarted only by "Resume now", not at a later reset, and its next turn clears the marker. "Resume now" lifts
 the pause and restarts every marked agent at once, held ones too, whatever the settings say; the call returns at once
-and the spacing runs on in the plugin. After a "Resume now", the guard does not pause again before the reset for the paused
-window, nor for any window already over its threshold, unless the window is used up (99.5%) or a turn ends with the
-plan's own limit message. This is kept in memory, so a plugin restart forgets it. A plugin restart also forgets which
-agents wait for a permission before their wrap-up message: they are paused when their turn ends, unsteered.
+and the spacing runs on in the plugin. After a "Resume now", the guard does not pause again before the reset for the
+paused window, nor for any window already over its threshold, unless the window is used up (99.5%) or a turn ends with
+the plan's own limit message. This is kept in memory, so a plugin restart forgets it. A plugin restart also forgets
+which agents wait for a permission before their wrap-up message: they are paused when their turn ends, unsteered.
 
-A plugin stop during the restart ends it; the markers left make the next start finish it. Switching the guard off
-clears the markers.
+A plugin stop during the restart ends it; the markers left make the next start finish it. Switching the guard off clears
+the markers.
 
 ### Limits
 
 - **The Paseo client.** `PluginServerContext` has no Paseo client; hooks and RPC handlers get one. In 0.19.3 it is one
-  client per plugin process (`plugin-process.js`), so the guard keeps the first it is handed. Each app calls
-  `guard.connect` as it loads the plugin, and every turn boundary of any agent hands it over too. With no app open
-  after a plugin start, the guard waits for the next turn boundary; a long turn that began before then is not seen.
-  If the daemon restarts during a pause with no app open, the paused agents are idle and no turn comes, so they wait
-  until an app is opened; the restart then follows within a minute.
-  Checked live on 2026-12-09: the app's call connected the guard 0.1 s after the plugin was ready, and the first pushed
-  Claude reading came 43 s later.
+  client per plugin process (`plugin-process.js`), so the guard keeps the first it is handed ([ADR
+  0010](adr/0010-keep-the-first-paseo-client.md)). Each app calls `guard.connect` as it loads the plugin, and every turn
+  boundary of any agent hands it over too. With no app open after a plugin start, the guard waits for the next turn
+  boundary; a long turn that began before then is not seen. If the daemon restarts during a pause with no app open, the
+  paused agents are idle and no turn comes, so they wait until an app is opened; the restart then follows within a
+  minute. Checked live on 2026-12-09: the app's call connected the guard 0.1 s after the plugin was ready, and the first
+  pushed Claude reading came 43 s later.
 - **Hooks.** The guard uses only `agent.turn.before` and `agent.turn.after`, added after the same 2 s delay as the label
-  hook. Only `agent.open.before` makes Paseo
-  reopen sessions (`runtime.js`, `sessionOpenPlugins`), so the guard can be switched on, off and reloaded freely.
+  hook. Only `agent.open.before` makes Paseo reopen sessions (`runtime.js`, `sessionOpenPlugins`), so the guard can be
+  switched on, off and reloaded freely.
 - **Steering an agent that just went idle.** Between listing the running agents and sending, a turn can end; the steer
   then starts a short turn while the cache is still warm.
 - **Usage Auto Resume** (babo-jeonguk) resumes agents that hit a limit. The two cover different agents: the guard's end
@@ -199,11 +191,10 @@ clears the markers.
 
 ## Idle compaction, removed in 0.2.0
 
-Versions 0.1.x also sent `/compact` to idle agents shortly before their 1 h prompt cache expired. It worked: the first
-real compaction, on 2026-12-02, took an agent from 154,368 to 15,392 tokens. It was removed because
-[Auto Compact for Claude](https://github.com/babo-jeonguk/paseo-auto-compact-for-claude) does the same with a countdown,
-a skip button and a confirmed result for each compaction. Never run 0.1.x with compaction on next to it. The design and
-its reasons are in this file at the tag `claude-enhancements-v0.1.1`.
+Versions 0.1.x also sent `/compact` to idle agents shortly before their 1 h prompt cache expired ([ADR
+0002](adr/0002-compact-idle-agents.md)). It was removed in favour of Auto Compact for Claude ([ADR
+0004](adr/0004-remove-idle-compaction.md)). Its full design is in `plugins/claude-enhancements/docs/design.md` at the
+tag `claude-enhancements-v0.1.1`.
 
 ## Code
 

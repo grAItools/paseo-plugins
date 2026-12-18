@@ -1,4 +1,4 @@
-// Downloading the pinned review-relay release (plan 0.2, section 3; decisions 2 and 3).
+// Downloading the pinned review-relay release (dev/docs/review-relay/design.md, "The binary"; ADR 0018).
 // Nothing here runs on its own: installPinned is called by the review.install RPC, which the
 // user reaches through /review-relay install or the settings screen's button.
 import { createHash } from "node:crypto";

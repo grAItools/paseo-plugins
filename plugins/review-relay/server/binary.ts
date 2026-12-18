@@ -1,4 +1,4 @@
-// Finding the review-relay binary (plan: "The binary"; F5).
+// Finding the review-relay binary (dev/docs/review-relay/design.md, "The binary"; F5).
 import { execCommand } from "@getpaseo/plugin/server";
 import { access, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";

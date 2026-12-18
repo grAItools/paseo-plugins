@@ -1,6 +1,6 @@
 // Per-root chains, restore, connect/disconnect, the send path and notifications.
-// Plan sections: "State kept on the agent", "Starting up lazily", "The send path",
-// "Connecting and disconnecting", "Notifications", "Concurrency".
+// dev/docs/review-relay/design.md: "Stored state", "Start-up and restore", "Sending",
+// "Connecting and disconnecting", and "Concurrency" under "Watchers".
 import type { ReviewStatus } from "../shared/contracts.ts";
 import { commentsHash, decide, overallHashOf, waitingThreads } from "./decide.ts";
 import { notificationMessage, startMessage } from "./messages.ts";

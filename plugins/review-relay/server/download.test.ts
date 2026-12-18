@@ -1,4 +1,4 @@
-// Tests for the pinned download (plan 0.2, section 3). A local node:http server on 127.0.0.1
+// Tests for the pinned download (dev/docs/review-relay/design.md, "The binary"; ADR 0018). A local node:http server on 127.0.0.1
 // serves gzip'd ustar archives built in-test; the "binary" is a shell script printing a version.
 // Never touches the real ~/.paseo: every home is a mkdtemp folder.
 import assert from "node:assert/strict";

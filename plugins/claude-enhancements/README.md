@@ -55,5 +55,5 @@ Version 0.2.0 removed idle compaction, which 0.1.x had. For that, see
 [Auto Compact for Claude](https://github.com/babo-jeonguk/paseo-auto-compact-for-claude), a separate plugin by another
 author.
 
-The reasons and limits are in [dev/docs/design/claude-enhancements.md](../../dev/docs/design/claude-enhancements.md).
+The design, its reasons and its limits are in [dev/docs/claude-enhancements/](../../dev/docs/claude-enhancements/README.md).
 To work on it, see the [repository README](../../README.md).
