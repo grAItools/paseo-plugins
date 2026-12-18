@@ -86,3 +86,11 @@ A smaller fix, not planned: in Review mode, `review_relay_list_comments` could l
   - In Review mode the pill offered "Retry", which submits: it now always says "Submit review".
   - `submit` used the agent entry read before the chain; the cached mode is now resynced from the stored state on every read; `startReview` writes its row only to a live agent.
   - e2e: the seeded settings use a distinctive binary path, so the check shows the seeded file was read; step 3 submits for the archived agent, so "no message" and "no row" test the archive handling.
+- In-house reviewers (Kimi on the send logic, GLM on the client and e2e), on the code:
+  - A send that failed twice, and whose rollback write failed too, left the state claiming a message that never went: the next read finds it missing from the queue, restores the old mode and marks its threads and overall comment unsent.
+  - A takeover that failed after the new agent's start message went out left that message queued: it is withdrawn.
+  - Disconnect swallowed a failed withdrawal: a row now says the last message may still arrive.
+  - Starting a review treated a queue that couldn't be read as "nothing held", and a withdrawal that threw still reported "Review started": both now fail the start and leave Immediate mode.
+  - A comment change that couldn't be read was only logged: in Immediate mode the pill now offers Retry.
+  - The popover closed on a failed Disconnect and allowed Disconnect during a send; it now stays open, shows the error, and disables its buttons while one runs.
+  - e2e: Ctrl+C or a kill now runs the cleanup; the UI test checks its settings write and the Immediate press, and retries a pill click that a re-render swallowed.

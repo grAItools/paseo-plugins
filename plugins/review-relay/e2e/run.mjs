@@ -605,10 +605,20 @@ async function main() {
   }
 }
 
+// Ctrl+C or a kill would skip `finally`: turn either into a failure, so the cleanup still runs.
+let signal = null;
+const interrupted = new Promise((_resolve, reject) => {
+  for (const name of ["SIGINT", "SIGTERM"]) {
+    process.once(name, () => {
+      signal = name;
+      reject(new Error(`interrupted by ${name}`));
+    });
+  }
+});
 let failure = null;
 let left = [];
 try {
-  await main();
+  await Promise.race([main(), interrupted]);
 } catch (error) {
   failure = error;
   record("run", false, String(error?.message ?? error));
@@ -644,4 +654,6 @@ try {
   const count0 = (ok) => results.filter((r) => r.ok === ok).length;
   console.log(`\n${count0(true)} passed, ${count0(false)} failed, ${count0(null)} inconclusive`);
   process.exitCode = failed || left.length > 0 ? 1 : inconclusive ? 2 : 0;
+  // main() may still be waiting on something; nothing it does matters after the cleanup.
+  if (signal) process.exit(130);
 }

@@ -75,7 +75,8 @@ async function main() {
       return null;
     }
   }, 60_000, 1000);
-  await rpc("settings.review-relay.write", { revision: read.revision, values: { ...read.values, binaryPath: REVIEW_RELAY_BINARY } });
+  const written = await rpc("settings.review-relay.write", { revision: read.revision, values: { ...read.values, binaryPath: REVIEW_RELAY_BINARY } });
+  if (written.status !== "saved") throw new Error(`settings write: ${JSON.stringify(written)}`);
 
   const created = await c.createAgent({ ...MODEL, cwd: repo, env: env.agentEnv, title: "e2e UI", initialPrompt: "Reply \"ready\". Keep every reply to one line." });
   const a = created.id;
@@ -104,8 +105,12 @@ async function main() {
   check("1 the plugin's chat rows render", (await browser.text()).includes("Connected to Review Relay at") &&
     !(await browser.text()).includes("Plugin timeline item unavailable"));
 
-  await browser.click("^Review · \\d+ waiting$");
-  const popover = await until("popover", () => browser.find("^Disconnect$"), 10_000, 300).catch(() => null);
+  // The pill can re-render under the first click as the agent's turn ends: press again if no popover.
+  let popover = null;
+  for (let attempt = 0; attempt < 2 && !popover; attempt += 1) {
+    await browser.click("^Review · \\d+ waiting$");
+    popover = await until("popover", () => browser.find("^Disconnect$"), 5_000, 300).catch(() => null);
+  }
   const popoverText = await browser.text();
   check("2 the popover opens with the mode switch",
     popover && popoverText.includes("grAItools Review Relay") && (await browser.find("^Immediate$")) && (await browser.find("^Review$")));
@@ -134,17 +139,42 @@ async function main() {
     back?.text ?? "no waiting label");
   await idle().catch(() => undefined);
 
+  // Leaving Review mode with the switch is a submit too (plan decision 2).
+  await browser.click("^Review$");
+  await pill("^Review · \\d+ pending$");
+  const beforeSwitch = (await notifications(a)).length;
+  await comment(repo, "ui switch comment", 1);
+  await pill("^Review · 1 pending$");
+  await browser.click("^Immediate$");
+  const switched = await until("message after the switch", async () => (await notifications(a)).length > beforeSwitch, 30_000).catch(() => null);
+  const afterSwitch = await pill("^Review · \\d+ waiting$");
+  check("6 pressing Immediate submits the held comment",
+    switched && (await notifications(a)).slice(beforeSwitch).some((entry) => String(entry.item.text).includes("ui switch comment")) &&
+      afterSwitch && (await rpc("review.status", { agentId: a })).mode === "immediate",
+    afterSwitch?.text ?? "no waiting label");
+  await idle().catch(() => undefined);
+
   // Submit leaves the popover open; pressing the pill again would close it.
   if (!(await browser.find("^Disconnect$"))) await browser.click("^Review · \\d+ waiting$");
   await until("popover", () => browser.find("^Disconnect$"), 10_000, 300);
   await browser.click("^Disconnect$");
   const gone = await until("pill gone", async () => !(await browser.find("^Review · ")), 20_000, 500).catch(() => false);
-  check("6 Disconnect removes the pill", gone && !(await rpc("review.status", { agentId: a })).connected);
+  check("7 Disconnect removes the pill", gone && !(await rpc("review.status", { agentId: a })).connected);
 }
 
+// Ctrl+C or a kill would skip `finally`: turn either into a failure, so the cleanup still runs.
+let signal = null;
+const interrupted = new Promise((_resolve, reject) => {
+  for (const name of ["SIGINT", "SIGTERM"]) {
+    process.once(name, () => {
+      signal = name;
+      reject(new Error(`interrupted by ${name}`));
+    });
+  }
+});
 let left = [];
 try {
-  await main();
+  await Promise.race([main(), interrupted]);
 } catch (error) {
   check("the run itself", false, error?.stack ?? String(error));
 } finally {
@@ -164,4 +194,5 @@ try {
   const passed = results.filter((r) => r.ok).length;
   console.log(`\n${passed} passed, ${results.length - passed} failed`);
   process.exitCode = failed || left.length > 0 ? 1 : 0;
+  if (signal) process.exit(130);
 }

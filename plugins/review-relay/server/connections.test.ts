@@ -116,6 +116,9 @@ class FakeAgents {
   onRefresh: ((id: string, call: number) => void) | null = null;
   afterRefresh: ((id: string, call: number) => void) | null = null;
   failList = 0;
+  queueCalls = 0;
+  /** Queue reads that throw, by call number. */
+  readonly failQueueCalls = new Set<number>();
   listGate: Promise<void> | null = null;
   readonly withdrawFailures = new Set<string>();
   readonly withdrawAnswers = new Map<string, WithdrawResult>();
@@ -191,7 +194,11 @@ class FakeAgents {
         record.queue = record.queue.filter((queued) => !queued.held);
         if (!record.queue.some((item) => item.id === messageId)) record.queue.push({ id: messageId, state: "queued" });
       },
-      queueList: async (id) => [...(this.records.get(id)?.queue ?? [])],
+      queueList: async (id) => {
+        this.queueCalls += 1;
+        if (this.failQueueCalls.delete(this.queueCalls)) throw new Error("queue read failed");
+        return [...(this.records.get(id)?.queue ?? [])];
+      },
       withdraw: async (id, messageId): Promise<WithdrawResult> => {
         this.operations.push(`withdraw:${id}:${messageId}`);
         if (this.withdrawFailures.has(messageId)) {
@@ -1544,4 +1551,92 @@ test("restore and notifications never reload the agent", async (t) => {
   await h.clock.advance(30_000);
   assert.equal(h.agents.records.get("a")!.reloads, 0);
   assert.equal(h.agents.operations.some((operation) => operation.startsWith("reload")), false);
+});
+
+test("a submit whose sends and rollback all fail returns to Review on the next read", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.startReview("a");
+  h.setDoc("", [comment("c1")]);
+  record.failSends = 2;
+  record.failStateAttempts.add(record.stateAttempts + 2); // the rollback write fails too
+  assert.equal((await c.submit("a")).ok, false);
+  assert.equal(record.snapshot.state!.mode, undefined); // the write the rollback could not undo
+  const status = await c.status("a");
+  assert.deepEqual([status.mode, status.unsent], ["review", 1]);
+  assert.equal(record.snapshot.state!.mode, "review");
+  assert.equal(record.snapshot.state!.pending, undefined);
+  assert.deepEqual(await c.submit("a"), { ok: true, sent: 1 });
+  assert.match(record.sends.at(-1)!.text, /body c1/);
+});
+
+test("a takeover that fails withdraws the new agent's start message", async (t) => {
+  const h = new Harness();
+  h.agents.add("b");
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  const incumbent = h.agents.records.get("a")!;
+  incumbent.failStateAttempts.add(incumbent.stateAttempts + 1);
+  assert.equal((await c.connect("b")).ok, false);
+  const newcomer = h.agents.records.get("b")!;
+  assert.equal(newcomer.sends.length, 1);
+  assert.deepEqual(newcomer.queue, []);
+  assert.equal(newcomer.snapshot.state, null);
+});
+
+test("disconnect says so when the plugin's message could not be withdrawn", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.withdrawFailures.add("m1");
+  assert.deepEqual(await c.disconnect("a"), { ok: true });
+  assert.equal(record.snapshot.state, null);
+  assert.equal(record.rows.at(-1)!.level, "error");
+  assert.match(record.rows.at(-1)!.text, /could not be taken back/);
+});
+
+test("a withdrawal that throws when starting a review stays in Immediate mode", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  h.agents.withdrawFailures.add("m1");
+  assert.equal((await c.startReview("a")).ok, false);
+  assert.match(record.rows.at(-1)!.text, /^Could not start the review: /);
+  assert.equal(record.snapshot.state!.mode, undefined);
+  assert.equal(record.snapshot.state!.pending!.messageId, "m1");
+  assert.equal((await c.status("a")).mode, "immediate");
+});
+
+test("a queue that can't be read fails the start of a review", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.hold("a");
+  const before = cloneStored(record.snapshot.state!);
+  h.agents.failQueueCalls.add(h.agents.queueCalls + 2); // the first read is the state check's
+  assert.equal((await c.startReview("a")).ok, false);
+  assert.deepEqual(record.snapshot.state, before);
+  assert.equal((await c.status("a")).mode, "immediate");
+});
+
+test("a comment change that can't be read offers Retry in Immediate mode", async (t) => {
+  const { h, c } = await connectedHarness({ overall: "", comments: [comment("c1")] });
+  t.after(() => cleanup(h));
+  const record = h.agents.records.get("a")!;
+  h.agents.dispatch("a");
+  await c.status("a");
+  h.watchers[0].failFetches = 1;
+  h.setDoc("", [comment("c1"), comment("c2")]);
+  h.emit();
+  await h.settle();
+  const status = await c.status("a");
+  assert.equal(status.failed, true);
+  assert.equal(status.error, "fetch failed");
+  assert.equal(record.sends.length, 1);
+  assert.deepEqual(await c.submit("a"), { ok: true, sent: 1 });
+  assert.match(record.sends.at(-1)!.text, /body c2/);
 });

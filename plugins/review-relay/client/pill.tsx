@@ -42,16 +42,20 @@ function ReviewRelayPopover({ agentId, theme, close }: PluginComposerPillPopover
   });
   const disconnectMutation = useMutation({
     mutationFn: () => disconnect({ agentId }),
-    onSettled: () => {
-      close();
-      void status.refetch();
+    onSuccess: (result) => {
+      if (result.ok) close();
     },
+    onSettled: () => void status.refetch(),
   });
   const data = status.data;
   const colors = theme.colors;
   const size = theme.fontSize?.base ?? 14;
   const small = theme.fontSize?.sm ?? 12;
-  const busy = submitMutation.isPending || reviewMutation.isPending;
+  const busy = submitMutation.isPending || reviewMutation.isPending || disconnectMutation.isPending;
+  // The server also writes each failure as a chat row; this keeps it in view while the popover is open.
+  const failure = [submitMutation, reviewMutation, disconnectMutation]
+    .map((mutation) => (mutation.error ? String(mutation.error) : mutation.data && !mutation.data.ok ? mutation.data.error : undefined))
+    .find((text) => text);
   const button = {
     alignItems: "center" as const,
     backgroundColor: colors.surface1,
@@ -103,6 +107,7 @@ function ReviewRelayPopover({ agentId, theme, close }: PluginComposerPillPopover
         </Text>
       ) : null}
       {data?.error ? <Text style={{ color: colors.statusDanger, fontSize: small }}>{data.error}</Text> : null}
+      {failure ? <Text style={{ color: colors.statusDanger, fontSize: small }}>{failure}</Text> : null}
       {status.error ? (
         <Text style={{ color: colors.statusDanger, fontSize: small }}>{String(status.error)}</Text>
       ) : null}
@@ -112,7 +117,7 @@ function ReviewRelayPopover({ agentId, theme, close }: PluginComposerPillPopover
         </Pressable>
       ) : null}
       <Pressable
-        disabled={disconnectMutation.isPending}
+        disabled={busy}
         onPress={() => disconnectMutation.mutate()}
         style={[button, disconnectMutation.isPending && { opacity: 0.5 }]}
       >

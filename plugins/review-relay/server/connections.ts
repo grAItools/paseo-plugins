@@ -13,6 +13,7 @@ import type {
   SendMode,
   StoredState,
   WatcherPort,
+  WithdrawResult,
 } from "./types.ts";
 
 export interface ConnectResult {
@@ -43,6 +44,11 @@ interface AgentConnection {
   failing: boolean;
   /** The stored mode, cached so a comment event needs no agent read in Review mode. */
   mode: SendMode;
+  /**
+   * A message whose send failed and whose rollback write failed too: the stored state still claims
+   * it. When it is not in the queue, `currentState` undoes the claim like a lost replacement.
+   */
+  unconfirmed?: { messageId: string; mode: SendMode | undefined };
   lastError: string | null;
 }
 
@@ -51,6 +57,8 @@ interface DeliveryResult {
   reported: boolean;
   forgotten: boolean;
   error?: string;
+  /** The message sent, on success. */
+  messageId?: string;
 }
 
 interface DecisionResult {
@@ -163,6 +171,7 @@ export class Connections {
       const previousAgent = this.agents.get(agentId);
       let stateWritten = false;
       let forgotten = false;
+      let startMessage: string | undefined;
       try {
         const watcher = await this.ensureWatcher(entry, found.binary);
         const doc = await watcher.fetchComments();
@@ -213,6 +222,7 @@ export class Connections {
           forgotten = delivered.forgotten;
           throw new ConnectFailure(delivered.error ?? "Could not send the start message", delivered.reported);
         }
+        startMessage = delivered.messageId;
 
         let movedFrom: string | undefined;
         if (previousRootAgent && previousRootAgent !== agentId) {
@@ -236,6 +246,10 @@ export class Connections {
             } catch (rollbackError) {
               this.deps.log(`connect rollback failed for ${agentId}: ${errorText(rollbackError)}`);
             }
+          }
+          // The start message went out before the takeover failed: the agent is not connected.
+          if (startMessage && previousRootAgent !== agentId) {
+            await this.withdrawIds(agentId, [startMessage]);
           }
         }
         await this.stopWatcherIfUnused(entry);
@@ -267,11 +281,14 @@ export class Connections {
       } catch (error) {
         return { ok: false, error: errorText(error) };
       }
-      await this.withdrawPending(agentId, snapshot.state);
+      const withdrawn = await this.withdrawPending(agentId, snapshot.state);
       entry.agentId = undefined;
       this.agents.delete(agentId);
       await this.stopWatcherIfUnused(entry);
       await this.append(agentId, "info", "Disconnected from Review Relay");
+      if (!withdrawn) {
+        await this.append(agentId, "error", "The plugin's last message could not be taken back from the queue; the agent may still get it.");
+      }
       return { ok: true };
     });
   }
@@ -391,17 +408,21 @@ export class Connections {
     }
     const keep: StoredState = { ...cloneState(current), mode: "review" };
     const pending = current.pending;
-    if (pending && (await this.isHeld(agentId, pending.messageId))) {
+    // A queue that can't be read fails the start: a held message could go out during the review.
+    const queue = pending ? await this.deps.agents.queueList(agentId) : [];
+    if (pending && queue.some((item) => item.id === pending.messageId && item.held === true)) {
       // State first, as in `deliver`: a failure after the write sends the threads twice, never zero times.
       await this.deps.agents.setState(agentId, { ...withoutMessage(current, pending), mode: "review" });
-      agent.mode = "review";
-      let withdrawn = false;
+      let withdrawn: WithdrawResult;
       try {
-        withdrawn = (await this.deps.agents.withdraw(agentId, pending.messageId)).withdrawn;
+        withdrawn = await this.deps.agents.withdraw(agentId, pending.messageId);
       } catch (error) {
-        this.deps.log(`withdrawing the held message of ${agentId} failed: ${errorText(error)}`);
+        await this.deps.agents.setState(agentId, current);
+        throw new Error(`the held message could not be taken back: ${errorText(error)}`);
       }
-      if (!withdrawn) await this.deps.agents.setState(agentId, keep);
+      // Not withdrawn: it is already going out, so keep tracking it.
+      if (!withdrawn.withdrawn) await this.deps.agents.setState(agentId, keep);
+      agent.mode = "review";
       return "immediate";
     }
     await this.deps.agents.setState(agentId, keep);
@@ -665,7 +686,18 @@ export class Connections {
   private onWatcherState(entry: RootConnection, watcher: WatcherPort): void {
     void this.chain(entry.root, async () => {
       if (entry.watcher !== watcher || this.stopped) return;
-      const doc = await watcher.fetchComments();
+      let doc: CommentsDoc;
+      try {
+        doc = await watcher.fetchComments();
+      } catch (error) {
+        // The change is unread: the pill offers Retry, and the next event decides again.
+        const agent = entry.agentId ? this.agents.get(entry.agentId) : undefined;
+        if (agent && agent.mode === "immediate") {
+          agent.needsResend = true;
+          agent.lastError = errorText(error);
+        }
+        throw error;
+      }
       const previousHash = entry.commentsHash;
       this.rememberDoc(entry, doc);
       const agentId = entry.agentId;
@@ -701,6 +733,8 @@ export class Connections {
       const pending = state.pending;
       const queue = await this.deps.agents.queueList(agentId);
       const replacementQueued = queue.some((item) => item.id === pending.messageId);
+      // A send that threw but reached the queue: the stored claim is right after all.
+      if (replacementQueued && agent?.unconfirmed?.messageId === pending.messageId) delete agent.unconfirmed;
       if (pending.supersedes && replacementQueued) {
         try {
           await this.deps.agents.withdraw(agentId, pending.supersedes);
@@ -719,7 +753,15 @@ export class Connections {
         state = supersededQueued
           ? { ...state, pending: { messageId: pending.supersedes!, keys: [...pending.keys], overall: pending.overall, sentAt: pending.sentAt } }
           : withoutPending(state);
-        if (pending.supersedes) {
+        const unconfirmed = agent?.unconfirmed?.messageId === pending.messageId ? agent.unconfirmed : undefined;
+        if (unconfirmed) {
+          // The send threw and its rollback write failed: undo what the write claimed.
+          delete agent!.unconfirmed;
+          state = withMode(state, unconfirmed.mode ?? "immediate");
+          agent!.mode = unconfirmed.mode ?? "immediate";
+          if (pending.overall) state.overallHash = "";
+        }
+        if (pending.supersedes || unconfirmed) {
           // M2 may never have reached the queue. Remove M2's claimed notifications so the next
           // decision sends every one of its keys again; a duplicate is safer than a lost thread.
           for (const key of pending.keys) delete state.notified[key];
@@ -882,6 +924,7 @@ export class Connections {
           await this.deps.agents.setState(agentId, withdrawFirst ? withoutMessage(previous, merge!) : previous);
         } catch (rollbackError) {
           this.deps.log(`send rollback failed for ${agentId}: ${errorText(rollbackError)}`);
+          agent.unconfirmed = { messageId, mode: previous.mode };
         }
         return this.deliveryFailed(agentId, errorText(error));
       }
@@ -899,7 +942,7 @@ export class Connections {
           this.deps.log(`withdrawing superseded message for ${agentId} failed: ${errorText(error)}`);
         }
       }
-      return { ok: true, reported: false, forgotten: false };
+      return { ok: true, reported: false, forgotten: false, messageId };
     } catch (error) {
       return this.deliveryFailed(agentId, errorText(error));
     }
@@ -938,16 +981,23 @@ export class Connections {
     await this.stopWatcherIfUnused(entry);
   }
 
-  private async withdrawPending(agentId: string, state: StoredState | null): Promise<void> {
-    if (!state?.pending) return;
-    const ids = [state.pending.messageId, state.pending.supersedes].filter((id): id is string => Boolean(id));
-    for (const id of [...new Set(ids)]) {
+  /** Returns whether every withdrawal was answered; `not_found` and the like count as answered. */
+  private async withdrawPending(agentId: string, state: StoredState | null): Promise<boolean> {
+    if (!state?.pending) return true;
+    return this.withdrawIds(agentId, [state.pending.messageId, state.pending.supersedes]);
+  }
+
+  private async withdrawIds(agentId: string, ids: (string | undefined)[]): Promise<boolean> {
+    let answered = true;
+    for (const id of new Set(ids.filter((one): one is string => Boolean(one)))) {
       try {
         await this.deps.agents.withdraw(agentId, id);
       } catch (error) {
+        answered = false;
         this.deps.log(`withdrawal of ${id} from ${agentId} failed: ${errorText(error)}`);
       }
     }
+    return answered;
   }
 
   private async stopWatcherIfUnused(entry: RootConnection): Promise<void> {
