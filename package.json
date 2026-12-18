@@ -3,12 +3,15 @@
   "private": true,
   "license": "BSD-3-Clause",
   "type": "module",
-  "workspaces": ["plugins/*"],
+  "workspaces": [
+    "plugins/*"
+  ],
   "scripts": {
     "typecheck": "npm run typecheck --workspaces",
     "test": "npm test --workspaces && node --test \"dev/scripts/*.test.mjs\"",
     "validate": "node dev/scripts/validate-plugins.mjs",
     "check": "npm run validate && npm run typecheck && npm test",
-    "release:check": "node dev/scripts/release-check.mjs"
+    "release:check": "node dev/scripts/release-check.mjs",
+    "audit:check": "node dev/scripts/audit-check.mjs"
   }
 }

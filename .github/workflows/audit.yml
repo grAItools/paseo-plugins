@@ -1,0 +1,34 @@
+# Audits the npm lock file against the advisories triaged in dev/audit-allowlist.json (see dev/CONTRIBUTING.md).
+name: audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - package-lock.json
+      - "**/package.json"
+      - dev/audit-allowlist.json
+      - dev/scripts/audit-check.mjs
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm run audit:check
