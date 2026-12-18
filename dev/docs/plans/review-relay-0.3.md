@@ -1,6 +1,6 @@
 # Review Relay 0.3: two send modes, no timers
 
-Status: built 2026-12-18 (0.3.0), not released. The four decisions are the recommended ones; the user asked to proceed without choosing. Sources: the code at f74a802 (0.2.0), and the installed `statiolake.vscode-review-relay-0.12.0` extension (`vscode`).
+Status: built 2026-12-18 (0.3.0), released 2026-12-18 as `review-relay-v0.3.0`. The four decisions are the recommended ones; the user asked to proceed without choosing. Sources: the code at f74a802 (0.2.0), and the installed `statiolake.vscode-review-relay-0.12.0` extension (`vscode`).
 
 ## Goal
 
@@ -50,7 +50,7 @@ The pill switches modes and sends. The quiet timer, its maximum wait, the 60-sec
   - popover: a two-way switch Immediate | Review; in Review mode "Submit review (N)", N as in the label; in Immediate mode "Send" when something is unsent or held, "Retry" when the last send failed or the review is offline; "Disconnect".
 - `client/settings-screen.tsx`: the mode and timing fields go.
 - `index.server.ts`: the settings subscription keeps only the binary path; the new RPCs.
-- Docs: `README.md` (use, the sending and Stop paragraphs), `OVERVIEW.md`, the 0.2 plan's status line and its Rules paragraph (no more batching; the viewer pane moves to 0.4.0), and a 0.3.0 section in `docs/plans/review-relay.md`.
+- Docs: `README.md` (use, the sending and Stop paragraphs), `OVERVIEW.md`, the 0.2 plan's status line and its Rules paragraph (no more batching; the viewer pane moves to 0.4.0), and a 0.3.0 section in `dev/docs/plans/review-relay.md`.
 - Version 0.3.0 in `package.json` and `package-lock.json`.
 
 ## Tests

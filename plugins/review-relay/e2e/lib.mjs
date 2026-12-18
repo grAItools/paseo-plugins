@@ -1,5 +1,5 @@
 // Harness for the end-to-end tests: a temporary Paseo daemon in its own home, port and Review Relay
-// folders, and cleanup that leaves nothing running. Plan: docs/plans/review-relay-e2e.md.
+// folders, and cleanup that leaves nothing running. Plan: dev/docs/plans/review-relay-e2e.md.
 import { execFileSync, spawn } from "node:child_process";
 import {
   closeSync,

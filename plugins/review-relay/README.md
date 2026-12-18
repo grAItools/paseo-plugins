@@ -106,9 +106,11 @@ end-to-end test sets it to a local server. `node scripts/pin-review-relay.mjs v<
 
 The test that starts the real binary is opt-in (`REVIEW_RELAY_INTEGRATION=1 npm test`) and runs it with
 temporary `TMPDIR` and `XDG_CONFIG_HOME` so it never touches real reviews. The design and its reviews are in
-[docs/plans/review-relay.md](../../docs/plans/review-relay.md).
+[dev/docs/plans/review-relay.md](../../dev/docs/plans/review-relay.md).
 
 ### End-to-end test
+
+From `plugins/review-relay`:
 
 ```bash
 nice node e2e/run.mjs
@@ -124,9 +126,9 @@ minutes. Run it by hand, not in CI: before each release, and after each Paseo up
 
 Exit codes: 0 all passed, 1 a failure or a process left running, 2 only inconclusive checks, 3 another
 run is active. On 1 or 2 the logs are kept in `$TMPDIR/rr-e2e-logs-<time>`. Plan and pass criteria:
-[docs/plans/review-relay-e2e.md](../../docs/plans/review-relay-e2e.md).
+[dev/docs/plans/review-relay-e2e.md](../../dev/docs/plans/review-relay-e2e.md).
 
-The UI smoke test drives the real Paseo web app in headless Firefox, about 2 minutes:
+The UI smoke test drives the real Paseo web app in headless Firefox, about 2 minutes. Run it from the repository root:
 
 ```bash
 nice node plugins/review-relay/e2e/ui.mjs

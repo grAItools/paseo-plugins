@@ -36,7 +36,7 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
         <SettingsCard>
           <TextField
             label="Binary path"
-            hint="An explicit path to the review-relay binary. Empty: look in paseo-vscode's extensions, then on the daemon's PATH."
+            hint="An explicit path to the review-relay binary. Empty: look in paseo-vscode's extensions, the plugin's downloads, then on the daemon's PATH."
             placeholder="review-relay"
             value={values.binaryPath}
             disabled={settings.saving}
