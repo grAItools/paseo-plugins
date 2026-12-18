@@ -1,0 +1,33 @@
+# Weekly, grouped dependency updates as reviewed pull requests (see dev/CONTRIBUTING.md, "Dependencies").
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: build
+      include: scope
+    groups:
+      npm:
+        patterns: ["*"]
+    ignore:
+      # Host packages that Paseo supplies at runtime. The SDK is pinned to the Paseo version each plugin
+      # targets; bump these by hand, together with requirements.paseo.
+      - dependency-name: "@getpaseo/*"
+      - dependency-name: react
+      - dependency-name: react-native
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions:
+        patterns: ["*"]

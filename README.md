@@ -23,4 +23,5 @@ cannot update past the move: remove it, which deletes its settings, and install 
 
 ## Contributing
 
-See [dev/CONTRIBUTING.md](dev/CONTRIBUTING.md) for setup, checks, adding plugins, commit messages, and releases.
+See [dev/CONTRIBUTING.md](dev/CONTRIBUTING.md) for setup, checks, adding plugins, commit messages, and releases. To
+report a vulnerability, see [.github/SECURITY.md](.github/SECURITY.md).

@@ -71,6 +71,37 @@ A pull request that makes a design decision with real alternatives adds an archi
 `dev/docs/<id>/adr/`, and keeps the plugin's design document current. The format and the rules for superseding a record
 are in [dev/docs/README.md](docs/README.md#architecture-decision-records).
 
+## Dependencies
+
+The plugins have no runtime dependencies: Paseo supplies `@getpaseo/plugin`, React and React Native, and installs
+nothing. Every package in `package-lock.json` is a dev dependency, used for types and tests.
+
+- Dependabot opens grouped pull requests each week for npm and for GitHub Actions, for releases at least 7 days old.
+  They are reviewed and merged like any other pull request, never automatically. A dependency update needs no
+  changelog entry or release unless it changes what a plugin does.
+- Dependabot leaves `@getpaseo/*`, `react` and `react-native` alone. Each plugin's SDK version matches the Paseo version
+  in its `requirements.paseo`; move them together, by hand.
+- The `audit` workflow runs `npm run audit:check` on pushes to `main`, every Monday, and on pull requests that change a
+  `package.json`, the lock file or the allowlist. It fails on any advisory that
+  [dev/audit-allowlist.json](audit-allowlist.json) does not list, or lists past its `reviewBy` date. To triage an
+  advisory, add it there with the reason it does not affect the plugins and a review date at most three months away,
+  or fix it. Remove an entry once the advisory is no longer reported.
+
+## Security
+
+Vulnerability reports go through GitHub's private reporting, as [.github/SECURITY.md](../.github/SECURITY.md) says. Fix
+them in the advisory's temporary private fork, then release the affected plugin as a patch.
+
+## Repository settings
+
+These are set on GitHub, not in files. Change them only together with this section.
+
+- Pull requests can only be squash-merged, with the pull request title as the subject.
+- `main` cannot be pushed to directly, force-pushed or deleted. A pull request needs the `check` and
+  `conventional commits` checks to pass; no approval is required.
+- Tags matching `*-v*` cannot be moved or deleted, by anyone, and only repository admins can create them.
+- Private vulnerability reporting and Dependabot alerts are on.
+
 ## Commit messages
 
 Commit subjects and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
@@ -103,8 +134,9 @@ Each plugin is released on its own:
 3. Run `npm run check`. For review-relay, also run its [end-to-end
    test](../plugins/review-relay/README.md#end-to-end-test).
 4. Open a pull request; it is squash-merged.
-5. Fetch and switch to the merge commit, then run `npm run release:check -- <id>`.
+5. Fetch and switch to the merge commit, then run `npm run release:check -- <id>`. Check that the `check` and `audit`
+   workflows passed on that commit.
 6. Create and push an annotated `<id>-v<version>` tag on that commit.
 7. Run `npm run release:check -- <id> --tag`.
 
-Never move a pushed tag. There are no GitHub releases.
+Never move a pushed tag; the repository's tag rules refuse it. There are no GitHub releases.

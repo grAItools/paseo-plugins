@@ -28,7 +28,7 @@ Review Relay's end-to-end tests are manual; see [its README](plugins/review-rela
 - Changelogs: `plugins/<id>/CHANGELOG.md`.
 - Design, decision records (ADRs), facts and history: `dev/docs/<id>/`, indexed in
   [dev/docs/README.md](dev/docs/README.md). Record a design decision as a new ADR there, in the same pull request.
-- Contributor workflow and releases: [dev/CONTRIBUTING.md](dev/CONTRIBUTING.md).
+- Contributor workflow, dependencies, repository settings and releases: [dev/CONTRIBUTING.md](dev/CONTRIBUTING.md).
 - Harness support: [.agents/README.md](.agents/README.md).
 
 ## Git and releases
