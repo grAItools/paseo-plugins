@@ -15,6 +15,7 @@ npm run check
 ```
 
 `npm run check` validates plugins, runs typecheck in every workspace and runs all tests. Run it before opening a PR.
+CI runs `npm run check` on every pull request and on pushes to `main`.
 `validate-plugins` checks:
 
 - manifest and package identity and the shared lock entry;
@@ -82,7 +83,8 @@ Repository-wide changes need no scope, for example `docs: separate contributor a
 an actual breaking change and explain it in the commit body.
 
 Earlier history is not rewritten. Pull requests are squash-merged, so the pull request title becomes the subject on
-`main`.
+`main`. The `Commit messages` workflow checks each pull request's title and the subject of each of its commits, except
+merge commits.
 
 ## Release
 
