@@ -19,7 +19,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Running background Claude subagents count as work even while their parent is idle, and wrap-up messages ask agents
   to stop background work.
-- `stopIdleWithSubagents` (on) wakes idle agents whose subagents are running, with one follow-up per pause.
+- `stopIdleWithSubagents` (on): at a pause, an idle agent whose subagents are running gets the wrap-up message, with one
+  follow-up per pause if they still run.
 - Usage readings continue for an hour after the last visible work, after switch-on and after a pause; growth counts as
   hidden work.
 
