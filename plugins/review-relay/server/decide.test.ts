@@ -5,10 +5,9 @@ import {
   decide,
   hashText,
   overallHashOf,
-  unansweredMinutes,
   waitingThreads,
 } from "./decide.ts";
-import type { CommentsDoc, ReviewComment, StoredState, WaitingThread } from "./types.ts";
+import type { CommentsDoc, ReviewComment, StoredState } from "./types.ts";
 
 let seq = 0;
 
@@ -42,17 +41,6 @@ function stored(
 
 function keyOf(comment: ReviewComment): string {
   return `${comment.id}:${hashText(comment.body)}`;
-}
-
-function waitingThread(key: string, createdAtMs: number): WaitingThread {
-  return {
-    key,
-    threadId: "c1",
-    last: make({ id: "c9", body: "q", createdAt: new Date(createdAtMs).toISOString() }),
-    path: "src/a.ts",
-    line: 1,
-    endLine: 1,
-  };
 }
 
 test("hashText is the first 16 hex chars of sha256", () => {
@@ -230,33 +218,4 @@ test("decide prunes notified to the keys still waiting and never adds fresh keys
   assert.deepEqual(result.waiting.map((t) => t.threadId), ["c1", "c2"]);
   assert.deepEqual(result.fresh.map((t) => t.threadId), ["c2"]);
   assert.deepEqual(result.pruned, { [keyOf(t1)]: sentAt });
-});
-
-test("unansweredMinutes is undefined at exactly 10 minutes, set a minute later", () => {
-  const sentAt = Date.UTC(2026, 11, 16, 9, 0, 0);
-  const thread = waitingThread("k1", sentAt - 60_000);
-  assert.equal(unansweredMinutes([thread], { k1: sentAt }, sentAt + 10 * 60_000), undefined);
-  assert.equal(unansweredMinutes([thread], { k1: sentAt }, sentAt + 10 * 60_000 + 1), 10);
-  assert.equal(unansweredMinutes([thread], { k1: sentAt }, sentAt + 32 * 60_000), 32);
-});
-
-test("unansweredMinutes counts from the later of createdAt and the send time", () => {
-  const t0 = Date.UTC(2026, 11, 16, 9, 0, 0);
-  // The comment came 5 minutes after the send: the age counts from the comment.
-  const lateComment = waitingThread("k1", t0 + 5 * 60_000);
-  assert.equal(unansweredMinutes([lateComment], { k1: t0 }, t0 + 20 * 60_000), 15);
-  // The send came 5 minutes after the comment: the age counts from the send.
-  const lateSend = waitingThread("k1", t0);
-  assert.equal(unansweredMinutes([lateSend], { k1: t0 + 5 * 60_000 }, t0 + 20 * 60_000), 15);
-});
-
-test("unansweredMinutes reports the longest-waiting thread and ignores unnotified ones", () => {
-  const t0 = Date.UTC(2026, 11, 16, 9, 0, 0);
-  const oldest = waitingThread("k1", t0);
-  const newest = waitingThread("k2", t0 + 30 * 60_000);
-  const unnotified = waitingThread("k3", t0 - 60 * 60_000);
-  const notified = { k1: t0, k2: t0 + 30 * 60_000 };
-  assert.equal(unansweredMinutes([unnotified, oldest, newest], notified, t0 + 45 * 60_000), 45);
-  assert.equal(unansweredMinutes([unnotified], {}, t0 + 45 * 60_000), undefined);
-  assert.equal(unansweredMinutes([], notified, t0 + 45 * 60_000), undefined);
 });

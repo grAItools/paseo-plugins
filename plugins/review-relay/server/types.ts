@@ -39,6 +39,12 @@ export interface PendingMessage {
   sentAt: number;
   /** An older message of ours that this one replaces and that still has to be withdrawn. */
   supersedes?: string;
+  /**
+   * Written with the state, before the send; cleared once the send succeeded. A message still
+   * marked and not in the queue may never have gone out: its threads are sent again and `mode`, the
+   * mode before it (absent: Immediate), comes back.
+   */
+  unconfirmed?: { mode?: SendMode };
 }
 
 export interface StoredState {
@@ -51,7 +57,11 @@ export interface StoredState {
   notified: Record<string, number>;
   overallHash: string;
   pending?: PendingMessage;
+  /** Absent means "immediate". In "review" nothing is sent until the user submits. */
+  mode?: SendMode;
 }
+
+export type SendMode = "immediate" | "review";
 
 export const METADATA_KEY = "reviewRelay";
 
@@ -156,8 +166,6 @@ export interface Clock {
   now(): number;
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
-  setInterval(fn: () => void, ms: number): unknown;
-  clearInterval(handle: unknown): void;
 }
 
 export interface ConnectionsDeps {
@@ -167,7 +175,6 @@ export interface ConnectionsDeps {
   findBinary(): Promise<BinaryLookup>;
   /** Root as the core computes it (root.ts). Throws if the folder does not exist. */
   resolveRoot(cwd: string): Promise<string>;
-  settings(): { mode: "auto" | "manual"; quietSeconds: number; maxWaitSeconds: number };
   clock: Clock;
   /** New unique message id. */
   newId(): string;

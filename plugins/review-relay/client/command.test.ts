@@ -7,12 +7,14 @@ test("no argument connects", () => {
   assert.deepEqual(parseCommand("   "), { kind: "connect" });
 });
 
-test("off disconnects and send sends now; nothing else does", () => {
+test("off disconnects, review starts a review, submit sends; nothing else does", () => {
   assert.deepEqual(parseCommand("off"), { kind: "disconnect" });
   assert.deepEqual(parseCommand(" off "), { kind: "disconnect" });
-  assert.deepEqual(parseCommand("send"), { kind: "send" });
+  assert.deepEqual(parseCommand("review"), { kind: "review" });
+  assert.deepEqual(parseCommand("submit"), { kind: "submit" });
+  // 0.2's send became submit.
+  assert.deepEqual(parseCommand("send"), { kind: "usage", arg: "send" });
   assert.deepEqual(parseCommand("install"), { kind: "install" });
-  // Manual mode is a setting, not a command: these are unknown arguments.
   assert.deepEqual(parseCommand("manual"), { kind: "usage", arg: "manual" });
   assert.deepEqual(parseCommand("Off"), { kind: "usage", arg: "Off" });
   assert.deepEqual(parseCommand("Install"), { kind: "usage", arg: "Install" });
@@ -27,6 +29,6 @@ test("view opens the branch's review, view files every file", () => {
 
 test("an unknown argument is passed on whole, for the usage row", () => {
   assert.deepEqual(parseCommand("bogus"), { kind: "usage", arg: "bogus" });
-  assert.deepEqual(parseCommand("  send it now "), { kind: "send" });
+  assert.deepEqual(parseCommand("  submit it now "), { kind: "submit" });
   assert.deepEqual(parseCommand("what is this"), { kind: "usage", arg: "what is this" });
 });

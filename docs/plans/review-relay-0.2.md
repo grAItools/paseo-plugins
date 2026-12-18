@@ -1,6 +1,6 @@
 # Review Relay 0.2: viewer pane, agent tools, binary download
 
-Status: design accepted 2026-12-17 (decisions below), reviewed and approved in two rounds. 0.2.0 (agent tools, binary download) built 2026-12-18, see [Built in 0.2.0](#built-in-020); 0.3.0 (viewer pane) not started. Facts are marked **read** (seen in source or docs) or **inferred**. Sources:
+Status: design accepted 2026-12-17 (decisions below), reviewed and approved in two rounds. 0.2.0 (agent tools, binary download) built 2026-12-18, see [Built in 0.2.0](#built-in-020); the viewer pane moved to 0.4.0, not started; 0.3.0 is the send modes ([review-relay-0.3.md](review-relay-0.3.md)). Facts are marked **read** (seen in source or docs) or **inferred**. Sources:
 - `SDK`: `node_modules/@getpaseo/plugin/dist`, version 0.21.3.
 - `hooks.md`: https://paseo.sh/docs/plugins/hooks.md.
 - `RR`: github.com/statiolake/review-relay at tag v0.12.0.
@@ -14,7 +14,7 @@ Status: design accepted 2026-12-17 (decisions below), reviewed and approved in t
 
 ## Rules
 
-- **The VS Code workflow stays as it is.** Comments and questions written in VS Code (paseo-vscode) or the viewer reach the connected agent as today: the watcher sees the change, the plugin batches it and queues one message, and the agent's replies appear in place, in VS Code too. Nothing in 0.2 changes that path. Tools are an addition, the messages keep naming the command line, and replies made with tools land in the same review, so VS Code shows them.
+- **The VS Code workflow stays as it is.** Comments and questions written in VS Code (paseo-vscode) or the viewer reach the connected agent as today: the watcher sees the change, the plugin queues a message (batched in 0.2; sent at once, or held for a review, since 0.3), and the agent's replies appear in place, in VS Code too. Nothing in 0.2 changes that path. Tools are an addition, the messages keep naming the command line, and replies made with tools land in the same review, so VS Code shows them.
 - **Simple plugin logic comes before features.** Ideas from Review Relay's DevHub front-end are taken only when they need no new state in the plugin.
 
 The three share one idea: **only the daemon's machine talks to Review Relay.** The app reaches the review through the plugin's RPCs, which work wherever the Paseo connection works.

@@ -90,28 +90,3 @@ export function decide(doc: CommentsDoc, stored: Pick<StoredState, "notified" | 
   const overallChanged = nextOverallHash !== stored.overallHash && doc.overall.trim() !== "";
   return { waiting, fresh, overallChanged, pruned, nextOverallHash };
 }
-
-/**
- * Minutes the longest-waiting notified thread has gone unanswered, counted from the later of its
- * last human comment's createdAt and `notified[key]`. Undefined unless that is more than 10.
- */
-export function unansweredMinutes(
-  waiting: WaitingThread[],
-  notified: Record<string, number>,
-  now: number,
-): number | undefined {
-  // Each thread waits from the later of its last human comment and the send that carried it;
-  // the pill reports the thread that has waited longest, so take the earliest of those starts.
-  let oldest = Number.POSITIVE_INFINITY;
-  for (const thread of waiting) {
-    const sentAt = notified[thread.key];
-    if (sentAt === undefined) continue;
-    const createdAt = Date.parse(thread.last.createdAt);
-    const since = Number.isNaN(createdAt) ? sentAt : Math.max(createdAt, sentAt);
-    oldest = Math.min(oldest, since);
-  }
-  if (oldest === Number.POSITIVE_INFINITY) return undefined;
-  const ms = now - oldest;
-  if (ms <= 10 * 60_000) return undefined;
-  return Math.floor(ms / 60_000);
-}

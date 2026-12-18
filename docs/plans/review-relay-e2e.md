@@ -1,19 +1,18 @@
 # Review Relay: end-to-end tests without UI actions
 
-Status: revision 4, approved by review round 3 (findings at the end). Built; extended for 0.2 (download and agent tools).
+Status: revision 4, approved by review round 3 (findings at the end). Built; extended for 0.2 (download and agent tools) and reworked for 0.3 (send modes, see the end).
 
 ## Goal
 
 Test the review-relay plugin end to end without the user clicking or typing in the Paseo app. In scope:
 
-- the commands (`/review-relay`, `send`, `off`, `view`, an unknown argument);
-- batching, merging and "Send now";
-- manual mode;
+- the commands (`/review-relay`, `review`, `submit`, `off`, `view`, an unknown argument);
+- Immediate sending, Review mode and submit, merging;
 - a daemon restart;
 - an archived agent;
 - a closed agent reopened by a message, which two manual attempts could not show.
 
-The rendering of rows, the pill and the plugin names stays a manual glance.
+The rendering of rows, the pill and the plugin names stays a manual glance. Since 0.3 the UI smoke test (at the end) checks the pill and the rows.
 
 The script must never touch the user's Paseo daemon, agents, projects or reviews.
 
@@ -103,7 +102,7 @@ Rules the script follows:
 
 ## Not covered
 
-- How rows, the pill and the names are drawn: a manual glance after a release.
+- How rows and the names are drawn beyond the UI smoke test's checks: a manual glance after a release.
 - The client side of the slash command, which maps the typed text to an RPC. A unit test that runs `index.client.tsx` with a fake client covers that, separately from this script.
 - paseo-vscode and VS Code themselves.
 
@@ -161,3 +160,39 @@ Round 2, In-house Engineer (GLM-5.3, high effort; the first reviewer's server wa
 | 6 | An agent error after the delivery failed step 4 | Inconclusive |
 | 7 | The plan described the earlier cleanup order, batching gap and step 4 rule | Updated here |
 | 8 | Dead `daemonLog()` | Replaced by `daemonLogFiles()` |
+
+## Changes for 0.3
+
+0.3 replaced the quiet timer and manual mode with Immediate and Review modes ([review-relay-0.3.md](review-relay-0.3.md)). Steps 0 to 3 above describe 0.2 (step 4 stands); the run now checks instead:
+- step 0: a 0.2 settings document (with `mode`, `quietSeconds`, `maxWaitSeconds`) seeded before the install still reads `ready`;
+- step 1: `review.submit` before connecting and with nothing waiting;
+- step 2: a comment is sent within 5 seconds; an overall change alone sends nothing and the next comment's message mentions it; Review mode holds two comments, and the submit sends one message with both and returns to Immediate; the tool checks run in Review mode, and the empty submit after them sends nothing; merge and held-after-Stop as before, with `review.submit` in place of Send now. Batching, "Send now during the quiet time" and manual mode are gone;
+- step 3: the comment before the archive is made in Review mode.
+
+## UI smoke test (0.3)
+
+`plugins/review-relay/e2e/ui.mjs` is a UI smoke test, about 2 minutes, run from the repo root with
+`nice node plugins/review-relay/e2e/ui.mjs`. It reuses the e2e harness (`e2e/lib.mjs`): a throwaway Paseo daemon with
+its own home and port, with `features.webUi.enabled` in its `config.json`, so the real Paseo web app is served from
+the daemon's own address. One Claude Haiku agent is connected.
+
+It drives that app in headless Firefox over WebDriver BiDi (`e2e/browser.mjs`: Firefox's own `--remote-debugging-port`,
+the `ws` package already in `node_modules`, no browser download, no Playwright). Its 13 checks, in order:
+
+- the connect RPC succeeds;
+- the app asks to allow the plugin, and the test allows it;
+- the pill shows `Review · 0 waiting` and its label isn't cut;
+- the plugin's chat rows render;
+- the popover opens with the Immediate | Review switch and no send button;
+- pressing Review gives `Review · 0 pending` and the server reports Review mode, and that label isn't cut;
+- a comment posted then is held (`Review · 1 pending`, "Submit review (1)", nothing sent);
+- Submit review sends it and returns to Immediate;
+- pressing Immediate with a held comment submits it;
+- Disconnect removes the pill.
+
+It passed 13/13. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares `run.mjs`'s lock, so the two never
+run at once. On failure it keeps the test folder with screenshots in its `ui/` subfolder. Exit codes: 0 all passed,
+1 a failure or a process left running, 3 another run active.
+
+The harness now picks the Paseo app mount that is actually running (after an app update the old mount can linger), and
+finds the CLI before creating its temp folder.

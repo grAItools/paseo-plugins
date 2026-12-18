@@ -28,6 +28,23 @@ test("parseStoredState accepts a full valid state", () => {
   assert.deepEqual(parseStoredState(validState), validState);
 });
 
+test("parseStoredState keeps the review mode and reads an unknown mode as Immediate", () => {
+  assert.equal(parseStoredState({ ...validState, mode: "review" })?.mode, "review");
+  const unknown = parseStoredState({ ...validState, mode: "later" });
+  assert.notEqual(unknown, null);
+  assert.equal(unknown?.mode, undefined);
+});
+
+test("parseStoredState keeps an unconfirmed mark and its mode", () => {
+  for (const unconfirmed of [{}, { mode: "review" as const }]) {
+    const state = { ...validState, pending: { ...validState.pending, unconfirmed } };
+    assert.deepEqual(parseStoredState(state)?.pending?.unconfirmed, unconfirmed);
+  }
+  const unknown = parseStoredState({ ...validState, pending: { ...validState.pending, unconfirmed: { mode: "later" } } });
+  assert.ok(unknown?.pending?.unconfirmed);
+  assert.equal(unknown.pending.unconfirmed.mode, undefined);
+});
+
 test("parseStoredState accepts a minimal state without pending and with a null workspaceId", () => {
   const minimal = {
     connected: true,
