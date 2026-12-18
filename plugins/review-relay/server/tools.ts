@@ -1,4 +1,4 @@
-// The review_relay_* agent tools (docs/plans/review-relay-0.2.md, "2. Agent tools"). Every call
+// The review_relay_* agent tools (dev/docs/plans/review-relay-0.2.md, "2. Agent tools"). Every call
 // goes through the injected reviewFor (Connections.reviewFor), so the logic is testable without
 // Paseo or a review server.
 import { defineAgentTool } from "@getpaseo/plugin/server";

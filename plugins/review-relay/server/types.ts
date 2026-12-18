@@ -1,5 +1,5 @@
 // Shared server-side types and the ports that keep `connections.ts` testable without Paseo or
-// a real Review Relay binary. See docs/plans/review-relay.md (revision 3) for the design.
+// a real Review Relay binary. See dev/docs/plans/review-relay.md (revision 3) for the design.
 
 // ---------------------------------------------------------------------------------------------
 // Review Relay data, as `GET /v1/comments` returns it (core internal/review/model.go, F3).

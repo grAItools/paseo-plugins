@@ -8,7 +8,7 @@ export const settingsDefinition = defineSettings({
   scope: "host",
   version: 1,
   schema: z.object({
-    /** An explicit path to the `review-relay` binary. Empty: look in paseo-vscode, then on PATH. */
+    /** An explicit path to the `review-relay` binary. Empty: look in paseo-vscode, the plugin's downloads, then on PATH. */
     binaryPath: z.string().trim().default(""),
   }),
 });

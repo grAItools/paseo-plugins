@@ -4,7 +4,7 @@ Review Relay keeps one review per workspace root. VS Code (through the Review Re
 
 A pill above the composer of a connected agent shows how many threads are waiting (or, in Review mode, not yet sent), whether the review can be reached, whether a message is on hold, and whether a send failed. Its popover switches between Immediate and Review, submits the review, and disconnects. `/review-relay review`, `/review-relay submit` and `/review-relay off` do the same. Short rows in the agent's chat confirm what happened.
 
-Setup: the plugin uses the `review-relay` binary of the Review Relay VS Code extension installed by paseo-vscode, the newest version the plugin downloaded, the `review-relay` on the daemon's PATH, or a path set in the settings. It downloads only when you ask: `/review-relay install` or the button in the plugin's settings fetches the unmodified binary from Review Relay's GitHub releases, checked against SHA-256 hashes pinned in the plugin. Agents need permission to run that binary; an agent that has to ask for each run stops at a permission prompt until you answer it.
+Setup: the plugin uses a path set in the settings, the `review-relay` binary of the Review Relay VS Code extension installed by paseo-vscode, the newest version the plugin downloaded, or the `review-relay` on the daemon's PATH. It downloads only when you ask: `/review-relay install` or the button in the plugin's settings fetches the unmodified binary from Review Relay's GitHub releases, checked against SHA-256 hashes pinned in the plugin. Agents need permission to run that binary; an agent that has to ask for each run stops at a permission prompt until you answer it.
 
 Settings: the binary path.
 
