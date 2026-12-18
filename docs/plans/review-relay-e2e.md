@@ -1,6 +1,6 @@
 # Review Relay: end-to-end tests without UI actions
 
-Status: revision 4, approved by review round 3 (findings at the end). Built; extended for 0.2 (download and agent tools).
+Status: revision 4, approved by review round 3 (findings at the end). Built; extended for 0.2 (download and agent tools) and reworked for 0.3 (send modes, see the end).
 
 ## Goal
 
@@ -161,3 +161,11 @@ Round 2, In-house Engineer (GLM-5.3, high effort; the first reviewer's server wa
 | 6 | An agent error after the delivery failed step 4 | Inconclusive |
 | 7 | The plan described the earlier cleanup order, batching gap and step 4 rule | Updated here |
 | 8 | Dead `daemonLog()` | Replaced by `daemonLogFiles()` |
+
+## Changes for 0.3
+
+0.3 replaced the quiet timer and manual mode with Immediate and Review modes ([review-relay-0.3.md](review-relay-0.3.md)). Step 2 above describes 0.2; the run now checks instead:
+- step 0: a 0.2 settings document (with `mode`, `quietSeconds`, `maxWaitSeconds`) seeded before the install still reads `ready`;
+- step 1: `review.submit` before connecting and with nothing waiting;
+- step 2: a comment is sent within 5 seconds; an overall change alone sends nothing and the next comment's message mentions it; Review mode holds two comments, and the submit sends one message with both and returns to Immediate; the tool checks run in Review mode, and the empty submit after them sends nothing; merge and held-after-Stop as before, with `review.submit` in place of Send now. Batching, "Send now during the quiet time" and manual mode are gone;
+- step 3: the comment before the archive is made in Review mode.

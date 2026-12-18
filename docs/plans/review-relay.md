@@ -391,6 +391,10 @@ Designed in [review-relay-0.2.md](review-relay-0.2.md), which also records what 
 - Binary download: `/review-relay install` or the settings button downloads the pinned Review Relay release, checked against SHA-256 hashes in `server/pin.ts`. Nothing downloads without one of them. The lookup tries the downloads after the VS Code extension and before `PATH`.
 - The watcher's error rows show the server's `error` text.
 
+## 0.3.0
+
+Designed in [review-relay-0.3.md](review-relay-0.3.md): Immediate and Review modes, per agent, replace the quiet timer, manual mode, the retry tick and the "no answer" age. The sections above on batching and the retry tick describe 0.1 and 0.2.
+
 ## Held after Stop, measured 2026-12-18
 
 A spike on a throwaway daemon (Paseo 0.21.5, Claude Haiku), with the plugin's message queued and the agent stopped at a permission prompt:

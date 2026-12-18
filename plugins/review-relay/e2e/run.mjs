@@ -12,7 +12,7 @@ import path from "node:path";
 import { PLUGIN_DIR, REVIEW_RELAY_BINARY, TestEnv, sleep, until } from "./lib.mjs";
 
 const MODEL = { provider: "claude", model: "claude-haiku-5-5", modeId: "bypassPermissions" };
-const QUIET = 8; // seconds; the default is 30, the logic is the same
+const SETTLE = 8; // seconds to wait for a message that must not come
 const NEW_COMMENTS = "Review Relay: new comments";
 const ONE_LINE = "Keep every reply to one line.";
 
@@ -262,15 +262,22 @@ async function main() {
   if (!check("0 the test daemon starts empty", existing.length === 0, `${existing.length} agents`)) {
     throw new Error("stopping: not a fresh daemon");
   }
+  // The settings document 0.2 left on the live daemon: 0.3 dropped the mode and timing fields.
+  const settingsDir = path.join(env.home, "plugin-settings", "review-relay");
+  mkdirSync(settingsDir, { recursive: true });
+  writeFileSync(path.join(settingsDir, "review-relay.json"),
+    JSON.stringify({ version: 1, values: { binaryPath: "/e2e-seeded/review-relay", mode: "auto", quietSeconds: 0, maxWaitSeconds: 120 } }));
   env.run(["plugin", "install", PLUGIN_DIR, "--json"], 180_000);
-  await until("plugin settings", async () => {
+  const firstRead = await until("plugin settings", async () => {
     try {
       return await rpc("settings.review-relay.read", {});
     } catch {
       return null;
     }
   }, 60_000, 1000);
-  const wanted = { binaryPath: REVIEW_RELAY_BINARY, quietSeconds: QUIET, maxWaitSeconds: 60, mode: "auto" };
+  check("0 the 0.2 settings document still reads", firstRead.status === "ready" && firstRead.values.binaryPath === "/e2e-seeded/review-relay",
+    JSON.stringify(firstRead));
+  const wanted = { binaryPath: REVIEW_RELAY_BINARY };
   await settings(wanted);
   const readBack = (await rpc("settings.review-relay.read", {})).values;
   if (!check("0 settings read back as written", Object.entries(wanted).every(([k, v]) => readBack[k] === v), JSON.stringify(readBack))) {
@@ -294,7 +301,7 @@ async function main() {
     return until(`row "${text}"`, async () => (await timeline(id)).includes(text), 15_000).catch(() => false);
   };
   check("1 unknown argument", await rowAfter(a, "review.usage", { agentId: a, arg: "bogus" }, 'Unknown argument \\"bogus\\"'));
-  check("1 send before connecting", await rowAfter(a, "review.send-now", { agentId: a }, "Not connected to Review Relay"));
+  check("1 submit before connecting", await rowAfter(a, "review.submit", { agentId: a }, "Not connected to Review Relay"));
   const notConnectedRows = count(await timeline(a), "Not connected to Review Relay");
   await rpc("review.disconnect", { agentId: a });
   await until("second not-connected row", async () => count(await timeline(a), "Not connected to Review Relay") > notConnectedRows, 15_000)
@@ -304,7 +311,7 @@ async function main() {
   check("1 connect", connected.ok && connected.root === repo, JSON.stringify(connected));
   await until("start message", async () => (await prompts(a)).includes("I'm reviewing this workspace"), 30_000);
   await idle(a);
-  check("1 send with nothing waiting", await rowAfter(a, "review.send-now", { agentId: a }, "Nothing waiting to send"));
+  check("1 submit with nothing waiting", await rowAfter(a, "review.submit", { agentId: a }, "Nothing waiting to send"));
   const viewer = await rpc("review.viewer", { agentId: a, kind: "branch" });
   const viewerOk = viewer.ok && /^http:\/\/127\.0\.0\.1:\d+/.test(viewer.url) && (await fetchTimeout(viewer.url)).status === 200;
   check("1 viewer answers on 127.0.0.1", viewerOk, viewer.url ?? viewer.error);
@@ -330,27 +337,54 @@ async function main() {
     `${starts.length} start message(s) in the timeline`);
   await idle(a);
   let before = (await notifications(a)).length;
-  await comment(repo, "batch one");
-  await sleep(4000);
-  const second = await comment(repo, "batch two", 1);
-  await until("batched message", async () => (await notifications(a)).length > before, 60_000);
-  await sleep(QUIET * 1000); // a second message, if any, would come within the quiet time
-  const batch = (await notifications(a)).slice(before);
-  const batched = batch[0];
-  check("2 two comments make one message", batch.length === 1 && batched.text.includes("batch one") && batched.text.includes("batch two"),
-    `${batch.length} message(s)`);
-  check("2 the message names the tools and the command line", Boolean(batched?.text.includes("review_relay_reply") && batched.text.includes("comments reply")));
-  if (batched?.time) {
-    const delay = batched.time - second;
-    check("2 sent after the quiet time", delay >= QUIET * 1000 - 1000 && delay < QUIET * 1000 + 10_000, `${(delay / 1000).toFixed(1)} s after the second comment`);
+  const posted = await comment(repo, "immediate one");
+  const sent = await until("immediate message", async () => (await notifications(a))[before], 30_000).catch(() => null);
+  if (sent?.time) {
+    check("2 a comment is sent at once", sent.text.includes("immediate one") && sent.time - posted < 5000,
+      `${((sent.time - posted) / 1000).toFixed(1)} s after the comment`);
   } else {
-    record("2 sent after the quiet time", null, "no timestamp for the message");
+    record("2 a comment is sent at once", sent ? null : false, sent ? "no timestamp for the message" : "no message");
   }
+  check("2 the message names the tools and the command line", Boolean(sent?.text.includes("review_relay_reply") && sent.text.includes("comments reply")));
   await idle(a);
 
-  // Agent tools: A was reloaded on connect, so it has the review_relay_* tools. In manual mode no
+  // The overall comment box saves at each pause in typing, so a change to it alone sends nothing.
+  before = (await notifications(a)).length;
+  const putOverall = await fetchTimeout(`${endpoint(repo)}/v1/overall`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ overall: "e2e overall comment" }),
+  });
+  await sleep(SETTLE * 1000);
+  const overallStatus = await rpc("review.status", { agentId: a });
+  check("2 an overall change alone sends nothing", putOverall.ok && (await notifications(a)).length === before && overallStatus.overallUnsent === true,
+    `PUT ${putOverall.status}; ${(await notifications(a)).length - before} sent; overallUnsent ${overallStatus.overallUnsent}`);
+  await comment(repo, "with the overall", 10);
+  const withOverall = await until("message with the overall", async () => (await notifications(a))[before], 30_000).catch(() => null);
+  check("2 the next comment's message mentions it", Boolean(withOverall?.text.includes("The overall comment changed")));
+  await idle(a);
+
+  // Review mode: comments are held until the submit, which sends them in one message.
+  check("2 start review", await rowAfter(a, "review.start-review", { agentId: a }, "Review started"));
+  before = (await notifications(a)).length;
+  await comment(repo, "review one", 12);
+  await comment(repo, "review two", 13);
+  await sleep(SETTLE * 1000);
+  const reviewing = await rpc("review.status", { agentId: a });
+  check("2 Review mode holds the comments", (await notifications(a)).length === before && reviewing.mode === "review" && reviewing.unsent === 2,
+    `${(await notifications(a)).length - before} sent; status ${JSON.stringify({ mode: reviewing.mode, unsent: reviewing.unsent })}`);
+  await rpc("review.submit", { agentId: a });
+  await until("submitted message", async () => (await notifications(a)).length > before, 30_000).catch(() => null);
+  await sleep(3000);
+  const submitted = (await notifications(a)).slice(before);
+  check("2 submit sends one message with both", submitted.length === 1 && submitted[0].text.includes("review one") && submitted[0].text.includes("review two"),
+    `${submitted.length} message(s)`);
+  check("2 submit returns to Immediate", (await rpc("review.status", { agentId: a })).mode === "immediate");
+  await idle(a);
+
+    // Agent tools: A was reloaded on connect, so it has the review_relay_* tools. In Review mode no
   // notification goes out, so only the explicit prompt makes A answer the thread.
-  await settings({ mode: "manual" });
+  await rpc("review.start-review", { agentId: a });
   const toolThread = await commentJson(repo, "tool question", 9);
   const resolveThread = await commentJson(repo, "tool resolve", 11);
   const toolTurn = await turn(a, `Use the review_relay_reply tool to reply to the thread ${toolThread.id} with the body "tool answer e2e", ` +
@@ -366,10 +400,10 @@ async function main() {
   const resolved = (await reviewComments(repo)).find((one) => one.id === resolveThread.id);
   check("2 a tool resolve marks the thread resolved", resolved?.resolved === true, JSON.stringify(resolved?.resolved));
   before = (await notifications(a)).length;
-  await settings({ mode: "auto" });
-  await sleep((QUIET + 6) * 1000);
-  check("2 answered and resolved threads send nothing",
-    (await notifications(a)).slice(before).every((m) => !m.text.includes("tool question") && !m.text.includes("tool resolve")));
+  const emptySubmit = await rowAfter(a, "review.submit", { agentId: a }, "Nothing waiting to send. New comments are sent at once again.");
+  await sleep(3000);
+  check("2 answered and resolved threads send nothing", emptySubmit && (await notifications(a)).length === before,
+    `${(await notifications(a)).length - before} message(s)`);
   await idle(a);
 
   // Merging: A waits on a permission prompt, so its turn stays open and the plugin's message waits
@@ -404,8 +438,8 @@ async function main() {
   check("2 one merged message delivered", delivered.length === 1 && delivered[0].text.includes("merge one") && delivered[0].text.includes("merge two"),
     `${delivered.length} delivered`);
 
-  // Stop during a turn: Paseo holds the queue until the next message. The plugin's timers must leave
-  // the held message alone; a new comment or Send now delivers it, once.
+  // Stop during a turn: Paseo holds the queue until the next message. The plugin must leave the held
+  // message alone; a new comment or a submit delivers it, once.
   const holdA = async (body, line) => {
     await c.setAgentMode(a, "default");
     await c.sendAgentMessage(a, `Run the shell command \`touch e2e-held-${line}\`, then reply "done". ${ONE_LINE}`);
@@ -419,7 +453,7 @@ async function main() {
   const deliveredWith = async (since, text) => (await notifications(a)).slice(since).filter((m) => m.text.includes(text));
   before = (await notifications(a)).length;
   await holdA("held one", 6);
-  await sleep((QUIET + 6) * 1000);
+  await sleep(SETTLE * 1000);
   const heldStatus = await rpc("review.status", { agentId: a });
   check("2 after Stop the message stays held, and the status says so",
     (await notifications(a)).length === before && heldStatus.held === true && (await c.listAgentQueue(a))?.held === true,
@@ -433,50 +467,31 @@ async function main() {
     afterComment.length === 1 && afterComment[0].text.includes("held two"), `${afterComment.length} message(s) with the held thread`);
   before = (await notifications(a)).length;
   await holdA("held three", 8);
-  await rpc("review.send-now", { agentId: a });
+  await rpc("review.submit", { agentId: a });
   await until("held message sent", async () => (await deliveredWith(before, "held three")).length > 0, 60_000).catch(() => null);
   await idle(a);
   await sleep(3000);
   const afterSendNow = await deliveredWith(before, "held three");
-  check("2 Send now after Stop delivers the held thread once", afterSendNow.length === 1, `${afterSendNow.length} message(s) with it`);
+  check("2 submit after Stop delivers the held thread once", afterSendNow.length === 1, `${afterSendNow.length} message(s) with it`);
   check("2 nothing is held after it", (await rpc("review.status", { agentId: a })).held !== true);
 
-  // "Send now" inside the quiet time.
-  before = (await notifications(a)).length;
-  const postedNow = await comment(repo, "send now", 4);
-  await rpc("review.send-now", { agentId: a });
-  const sentNow = await until("send-now message", async () => (await notifications(a))[before], 20_000);
-  if (sentNow.time) {
-    check("2 send now skips the quiet time", sentNow.time - postedNow < 3000 && sentNow.text.includes("send now"),
-      `${((sentNow.time - postedNow) / 1000).toFixed(1)} s after the comment`);
-  } else {
-    record("2 send now skips the quiet time", null, "no timestamp for the message");
-  }
-  await idle(a);
-
-  // Manual mode.
-  await settings({ mode: "manual" });
-  before = (await notifications(a)).length;
-  await comment(repo, "manual", 5);
-  await sleep((QUIET + 6) * 1000);
-  check("2 manual mode sends nothing by itself", (await notifications(a)).length === before);
-  await rpc("review.send-now", { agentId: a });
-  await until("manual send", async () => (await notifications(a)).length > before, 20_000)
-    .then(() => check("2 manual mode sends on send-now", true))
-    .catch(() => check("2 manual mode sends on send-now", false));
-  await settings({ mode: "auto" });
   await idle(a);
   env.snapshot();
 
-  // Step 3: archived agent. The comment goes in first, inside the quiet time: once A is archived the
-  // plugin stops its `review-relay attach`, which ends the review when no front-end (VS Code, in real
-  // use) holds it, so a comment posted after the archive most likely races the review's shutdown.
+  // Step 3: archived agent. The comment goes in first, in Review mode so it stays unsent: once A is
+  // archived the plugin stops its `review-relay attach`, which ends the review when no front-end (VS
+  // Code, in real use) holds it, so a comment posted after the archive most likely races the review's
+  // shutdown.
+  await rpc("review.start-review", { agentId: a });
+  await until("review started", async () => (await rpc("review.status", { agentId: a })).mode === "review", 15_000);
   const archivedRowsBefore = count(await timeline(a), "Review Relay");
   before = (await notifications(a)).length;
   await comment(repo, "just before the archive", 6);
   await c.archiveAgent(a);
   const archivedAt = await until("archivedAt on disk", () => agentRecord(a)?.archivedAt, 15_000);
-  await sleep((QUIET + 8) * 1000);
+  // The held comment would go out now if the plugin still counted A as connected.
+  await rpc("review.submit", { agentId: a });
+  await sleep((SETTLE + 2) * 1000);
   check("3 archived agent gets no message", (await notifications(a)).length === before);
   check("3 archived agent stays archived", agentRecord(a)?.archivedAt === archivedAt, `archivedAt ${agentRecord(a)?.archivedAt}`);
   check("3 archived agent gets no row", count(await timeline(a), "Review Relay") === archivedRowsBefore);
@@ -552,7 +567,7 @@ async function main() {
   try {
     postedAt = await comment(repo2, unique);
     resume = await until("C resumed", () =>
-      logLines().find((l) => l.agentId === cId && l.msg === "Agent resumed from persistence" && l.time >= postedAt), (QUIET + 60) * 1000, 250)
+      logLines().find((l) => l.agentId === cId && l.msg === "Agent resumed from persistence" && l.time >= postedAt), 60_000, 250)
       .catch(() => null);
     await sleep(2000);
   } finally {

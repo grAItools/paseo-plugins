@@ -10,13 +10,6 @@ export const settingsDefinition = defineSettings({
   schema: z.object({
     /** An explicit path to the `review-relay` binary. Empty: look in paseo-vscode, then on PATH. */
     binaryPath: z.string().trim().default(""),
-    /** auto: notify after a quiet period. manual: only "Send now" sends. */
-    mode: z.enum(["auto", "manual"]).default("auto"),
-    /** Seconds without comment changes before a notification is sent. */
-    /** 0 sends each change at once; a change while that message is still queued merges into it. */
-    quietSeconds: z.number().int().min(0).max(600).default(30),
-    /** Upper bound, from the first change, on how long the quiet timer can wait. */
-    maxWaitSeconds: z.number().int().min(10).max(1800).default(120),
   }),
 });
 export type Settings = z.output<typeof settingsDefinition.schema>;
@@ -48,10 +41,18 @@ export const disconnectRpc = defineRpc({
   output: z.object({ ok: z.boolean(), error: z.string().optional() }),
 });
 
-export const sendNowRpc = defineRpc({
-  name: "review.send-now",
+/** Sends the threads no message has listed yet, and a held message, then returns to Immediate mode. Also the retry. */
+export const submitRpc = defineRpc({
+  name: "review.submit",
   input: AgentInput,
   output: z.object({ ok: z.boolean(), sent: z.number().int(), error: z.string().optional() }),
+});
+
+/** Review mode: comments are held until the user submits. */
+export const startReviewRpc = defineRpc({
+  name: "review.start-review",
+  input: AgentInput,
+  output: z.object({ ok: z.boolean(), error: z.string().optional() }),
 });
 
 /** `/review-relay` with an argument it doesn't know: the server says so in the chat. */
@@ -104,20 +105,23 @@ export const ReviewStatus = z.object({
   root: z.string().optional(),
   /** Threads whose last comment is from a human and which are not resolved. */
   waiting: z.number().int(),
+  /** Waiting threads that no message has listed yet. */
+  unsent: z.number().int(),
+  /** The overall comment changed since the last message and is not blank. */
+  overallUnsent: z.boolean(),
   /** The watcher for the root is attached. */
   online: z.boolean(),
   binary: z.string().optional(),
   version: z.string().optional(),
   tmpdir: z.string(),
-  mode: z.enum(["auto", "manual"]),
-  /** Set when a notified thread has had no answer for more than 10 minutes (auto mode only). */
-  unansweredMinutes: z.number().int().optional(),
+  mode: z.enum(["immediate", "review"]),
   /**
    * The plugin's message is held: the user stopped the agent's turn, and Paseo keeps queued messages
-   * until the next one. Send now or a new comment sends what is still waiting; the plugin's timers
-   * never release it.
+   * until the next one. Submit, or a new comment in Immediate mode, sends what is still waiting.
    */
   held: z.boolean().optional(),
+  /** A send or the watcher failed; Submit retries. */
+  failed: z.boolean().optional(),
   /** The last error for this agent or its root, if any. */
   error: z.string().optional(),
 });

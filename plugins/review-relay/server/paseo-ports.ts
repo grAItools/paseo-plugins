@@ -32,6 +32,8 @@ const StoredStateSchema = z.object({
   notified: z.record(z.string(), z.number()),
   overallHash: z.string(),
   pending: PendingMessageSchema.optional(),
+  // An unknown mode must not disconnect the agent: it reads as Immediate.
+  mode: z.enum(["immediate", "review"]).optional().catch(undefined),
 });
 
 /** Parses `metadata.reviewRelay`; null if missing or malformed. */

@@ -2,13 +2,7 @@
 // Plan sections: "State kept on the agent", "Starting up lazily", "The send path",
 // "Connecting and disconnecting", "Notifications", "Concurrency".
 import type { ReviewStatus } from "../shared/contracts.ts";
-import {
-  commentsHash,
-  decide,
-  overallHashOf,
-  unansweredMinutes,
-  waitingThreads,
-} from "./decide.ts";
+import { commentsHash, decide, overallHashOf, waitingThreads } from "./decide.ts";
 import { notificationMessage, startMessage } from "./messages.ts";
 import type {
   AgentSnapshot,
@@ -16,6 +10,7 @@ import type {
   CommentsDoc,
   ConnectionsDeps,
   PendingMessage,
+  SendMode,
   StoredState,
   WatcherPort,
 } from "./types.ts";
@@ -27,19 +22,12 @@ export interface ConnectResult {
   error?: string;
 }
 
-interface QuietTimer {
-  handle: unknown;
-  firstChangeAt: number;
-  cancelled: boolean;
-}
-
 interface RootConnection {
   root: string;
   agentId?: string;
   watcher?: WatcherPort;
   unsubscribers: (() => void)[];
   readyTimeouts: Set<unknown>;
-  quiet?: QuietTimer;
   binary?: BinaryInfo;
   commentsHash?: string;
   lastDoc?: CommentsDoc;
@@ -49,8 +37,12 @@ interface RootConnection {
 interface AgentConnection {
   root: string;
   workspaceId: string | null;
-  dueForRetry: boolean;
+  /** A send, a decision or the restore failed: the pill offers Retry, which is a submit. */
+  needsResend: boolean;
+  /** One error row per run of failures. */
   failing: boolean;
+  /** The stored mode, cached so a comment event needs no agent read in Review mode. */
+  mode: SendMode;
   lastError: string | null;
 }
 
@@ -73,8 +65,7 @@ interface DecisionResult {
 }
 
 const NOT_CONNECTED = "Not connected to Review Relay. Run /review-relay to connect this agent.";
-const USAGE = "Use /review-relay to connect, or add off, send, install or view [files].";
-const RETRY_INTERVAL_MS = 60_000;
+const USAGE = "Use /review-relay to connect, or add off, review, submit, install or view [files].";
 const WATCHER_READY_MS = 30_000;
 const STATUS_CACHE_MS = 5_000;
 
@@ -100,6 +91,17 @@ function withoutPending(state: StoredState): StoredState {
 function withoutMessage(state: StoredState, message: PendingMessage): StoredState {
   const next = withoutPending(state);
   for (const key of message.keys) delete next.notified[key];
+  // No overall comment hashes to "": a non-blank one counts as changed, so the next message says so.
+  if (message.overall) next.overallHash = "";
+  return next;
+}
+
+/** `state` with `mode` stored; Immediate is stored as no mode. Undefined `mode` leaves it as it is. */
+function withMode(state: StoredState, mode: SendMode | undefined): StoredState {
+  if (mode === undefined) return state;
+  const next = { ...state };
+  if (mode === "review") next.mode = "review";
+  else delete next.mode;
   return next;
 }
 
@@ -114,15 +116,11 @@ export class Connections {
   private readonly agents = new Map<string, AgentConnection>();
   private readonly chains = new Map<string, Promise<void>>();
   private restorePromise: Promise<void> | null = null;
-  private retryInterval: unknown;
-  private retryRunning = false;
-  private previousMode: "auto" | "manual";
   private stopped = false;
   private readonly deps: ConnectionsDeps;
 
   constructor(deps: ConnectionsDeps) {
     this.deps = deps;
-    this.previousMode = deps.settings().mode;
   }
 
   /** The scan. One shared promise; cleared on failure so the next caller retries. */
@@ -186,16 +184,15 @@ export class Connections {
         };
         await this.deps.agents.setState(agentId, state);
         stateWritten = true;
-        this.cancelQuiet(entry);
         entry.agentId = agentId;
         this.agents.set(agentId, {
           root,
           workspaceId: snapshot.workspaceId,
-          dueForRetry: previousAgent?.root === root ? previousAgent.dueForRetry : false,
+          needsResend: previousAgent?.root === root ? previousAgent.needsResend : false,
+          mode: "immediate",
           failing: previousAgent?.root === root ? previousAgent.failing : false,
           lastError: null,
         });
-        this.syncRetryInterval();
         // A metadata change does not rerun agent.open.before, so the session is reloaded to attach
         // the review_relay_* tools, after the connected state is stored and before the start message.
         try {
@@ -241,12 +238,12 @@ export class Connections {
             }
           }
         }
-        if (previousRootAgent) {
-          const incumbent = this.agents.get(previousRootAgent);
-          if (incumbent?.root === root) incumbent.dueForRetry = true;
-        }
-        this.syncRetryInterval();
         await this.stopWatcherIfUnused(entry);
+        // This connect read the comments, so a change made meanwhile has no state event left to
+        // send it: decide now for the agent that keeps the review.
+        if (previousRootAgent && this.agents.get(previousRootAgent)?.root === root) {
+          await this.runDecision(previousRootAgent, false);
+        }
         if (!reported && !forgotten) await this.append(agentId, "error", errorText(error));
         return { ok: false, root, error: errorText(error) };
       }
@@ -265,7 +262,6 @@ export class Connections {
         await this.forgetOnChain(agentId, entry, snapshot?.state ?? null);
         return { ok: true };
       }
-      this.cancelQuiet(entry);
       try {
         await this.deps.agents.setState(agentId, null);
       } catch (error) {
@@ -274,7 +270,6 @@ export class Connections {
       await this.withdrawPending(agentId, snapshot.state);
       entry.agentId = undefined;
       this.agents.delete(agentId);
-      this.syncRetryInterval();
       await this.stopWatcherIfUnused(entry);
       await this.append(agentId, "info", "Disconnected from Review Relay");
       return { ok: true };
@@ -312,32 +307,118 @@ export class Connections {
     await this.appendIfLive(agentId, "error", `Install failed: ${error}`);
   }
 
-  /** Delivers every waiting thread now, skipping the quiet timer. Says the outcome in the chat. */
-  async sendNow(agentId: string): Promise<{ ok: boolean; sent: number; error?: string }> {
+  /**
+   * The pill's Submit, Send and Retry, and `/review-relay submit`: one message with the threads not
+   * yet sent, the overall comment if it changed, and a held message's threads; then Immediate mode.
+   * A missing or offline watcher is started first. Answers in the chat.
+   */
+  async submit(agentId: string): Promise<{ ok: boolean; sent: number; error?: string }> {
     await this.ensureRestored();
     const agent = this.agents.get(agentId);
     if (!agent) {
       await this.appendIfLive(agentId, "error", NOT_CONNECTED);
       return { ok: false, sent: 0, error: "Agent is not connected" };
     }
-    const result = await this.chain(agent.root, () => this.runDecision(agentId, true));
-    if (result.nothing) await this.appendIfLive(agentId, "info", "Nothing waiting to send");
+    let wasReview = false;
+    const result = await this.chain(agent.root, async (): Promise<DecisionResult> => {
+      const entry = this.root(agent.root);
+      // A connect queued ahead of this one replaces the agent's entry.
+      const current = this.agents.get(agentId);
+      if (entry.agentId !== agentId || current?.root !== agent.root) {
+        return { ok: false, sent: 0, forgotten: true, error: "Agent is not connected" };
+      }
+      try {
+        if (entry.watcher?.status === "offline") await this.dropWatcher(entry);
+        if (!entry.watcher) await this.startRootWatcher(entry);
+      } catch (error) {
+        current.needsResend = true;
+        current.lastError = errorText(error);
+        return { ok: false, sent: 0, error: current.lastError };
+      }
+      wasReview = current.mode === "review";
+      return this.runDecision(agentId, true, "immediate");
+    });
+    if (result.ok && wasReview && !result.forgotten) {
+      await this.appendIfLive(
+        agentId,
+        "info",
+        `${result.nothing ? "Nothing waiting to send" : "Review submitted"}. New comments are sent at once again.`,
+      );
+    } else if (result.nothing) await this.appendIfLive(agentId, "info", "Nothing waiting to send");
     else if (!result.ok && !result.reported && !result.forgotten && result.error) {
       await this.appendIfLive(agentId, "error", `Send failed: ${result.error}`);
     }
     return { ok: result.ok, sent: result.sent, ...(result.error ? { error: result.error } : {}) };
   }
 
+  /** The pill's Review and `/review-relay review`: comments are held until the user submits. */
+  async startReview(agentId: string): Promise<{ ok: boolean; error?: string }> {
+    await this.ensureRestored();
+    const agent = this.agents.get(agentId);
+    if (!agent) {
+      await this.appendIfLive(agentId, "error", NOT_CONNECTED);
+      return { ok: false, error: "Agent is not connected" };
+    }
+    try {
+      const previous = await this.chain(agent.root, () => this.enterReview(agentId, this.root(agent.root)));
+      if (previous === null) return { ok: false, error: "Agent is not connected" };
+      await this.appendIfLive(
+        agentId,
+        "info",
+        previous === "review"
+          ? "Already reviewing. Submit to send the comments."
+          : "Review started: comments are held until you submit.",
+      );
+      return { ok: true };
+    } catch (error) {
+      await this.appendIfLive(agentId, "error", `Could not start the review: ${errorText(error)}`);
+      return { ok: false, error: errorText(error) };
+    }
+  }
+
+  /**
+   * Stores Review mode; returns the mode it replaced, or null when the agent is no longer connected.
+   * A message held after Stop is withdrawn and its threads count as unsent, so the user's next prompt
+   * can't release it during the review: they go with the submit. Run on the chain.
+   */
+  private async enterReview(agentId: string, entry: RootConnection): Promise<SendMode | null> {
+    const agent = this.agents.get(agentId);
+    const current = await this.currentState(agentId, entry, true);
+    if (!agent || !current) return null;
+    if (current.mode === "review") {
+      agent.mode = "review";
+      return "review";
+    }
+    const keep: StoredState = { ...cloneState(current), mode: "review" };
+    const pending = current.pending;
+    if (pending && (await this.isHeld(agentId, pending.messageId))) {
+      // State first, as in `deliver`: a failure after the write sends the threads twice, never zero times.
+      await this.deps.agents.setState(agentId, { ...withoutMessage(current, pending), mode: "review" });
+      agent.mode = "review";
+      let withdrawn = false;
+      try {
+        withdrawn = (await this.deps.agents.withdraw(agentId, pending.messageId)).withdrawn;
+      } catch (error) {
+        this.deps.log(`withdrawing the held message of ${agentId} failed: ${errorText(error)}`);
+      }
+      if (!withdrawn) await this.deps.agents.setState(agentId, keep);
+      return "immediate";
+    }
+    await this.deps.agents.setState(agentId, keep);
+    agent.mode = "review";
+    return "immediate";
+  }
+
   async status(agentId: string): Promise<Omit<ReviewStatus, "tmpdir">> {
     await this.ensureRestored();
-    const mode = this.deps.settings().mode;
+    const none = { connected: false, waiting: 0, unsent: 0, overallUnsent: false, online: false, mode: "immediate" } as const;
     const agent = this.agents.get(agentId);
-    if (!agent) return { connected: false, waiting: 0, online: false, mode };
+    if (!agent) return none;
     return this.chain(agent.root, async () => {
       const entry = this.root(agent.root);
-      if (entry.agentId !== agentId) return { connected: false, waiting: 0, online: false, mode };
+      if (entry.agentId !== agentId) return none;
       const current = await this.currentState(agentId, entry, true);
-      if (!current) return { connected: false, waiting: 0, online: false, mode };
+      if (!current) return none;
       const watcher = entry.watcher;
       const online = watcher?.status === "online";
       let doc: CommentsDoc | undefined;
@@ -355,20 +436,21 @@ export class Connections {
           }
         }
       }
-      const waiting = doc && online ? waitingThreads(doc) : [];
+      const decision = doc && online ? decide(doc, current) : null;
       const agentState = this.agents.get(agentId);
       const error = agentState?.lastError ?? watcher?.lastError ?? fetchError ?? undefined;
-      const unanswered = mode === "auto" ? unansweredMinutes(waiting, current.notified, this.deps.clock.now()) : undefined;
       const held = current.pending ? await this.isHeld(agentId, current.pending.messageId) : false;
       return {
         connected: true,
         root: agent.root,
-        waiting: waiting.length,
+        waiting: decision?.waiting.length ?? 0,
+        unsent: decision?.fresh.length ?? 0,
+        overallUnsent: decision?.overallChanged ?? false,
         online,
         ...(entry.binary ? { binary: entry.binary.path, version: entry.binary.version } : {}),
-        mode,
-        ...(unanswered !== undefined ? { unansweredMinutes: unanswered } : {}),
+        mode: current.mode ?? "immediate",
         ...(held ? { held: true } : {}),
+        ...(agentState?.needsResend ? { failed: true } : {}),
         ...(error ? { error } : {}),
       };
     });
@@ -432,30 +514,11 @@ export class Connections {
     }
   }
 
-  /** Settings changed: a switch to auto mode makes connected agents due for a retry. */
-  settingsChanged(): void {
-    const mode = this.deps.settings().mode;
-    if (mode === this.previousMode) return;
-    this.previousMode = mode;
-    if (mode === "manual") {
-      for (const entry of this.roots.values()) this.cancelQuiet(entry);
-      return;
-    }
-    void this.ensureRestored().then(() => {
-      for (const agent of this.agents.values()) agent.dueForRetry = true;
-    }).catch((error) => this.deps.log(`restore after settings change failed: ${errorText(error)}`));
-  }
-
-  /** Plugin cleanup: cancel timers, stop the tick and every watcher. */
+  /** Plugin cleanup: stop every watcher. */
   async stop(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
-    if (this.retryInterval !== undefined) {
-      this.deps.clock.clearInterval(this.retryInterval);
-      this.retryInterval = undefined;
-    }
     for (const entry of this.roots.values()) {
-      this.cancelQuiet(entry);
       for (const handle of entry.readyTimeouts) this.deps.clock.clearTimeout(handle);
       entry.readyTimeouts.clear();
       const watcher = entry.watcher;
@@ -490,12 +553,12 @@ export class Connections {
       this.agents.set(snapshot.id, {
         root,
         workspaceId: state.workspaceId,
-        dueForRetry: false,
+        needsResend: false,
         failing: false,
+        mode: state.mode ?? "immediate",
         lastError: null,
       });
     }
-    this.syncRetryInterval();
     for (const [root, winner] of winners) {
       void this.chain(root, async () => {
         for (const loser of losers.filter((agent) => agent.state?.root === root)) {
@@ -517,17 +580,14 @@ export class Connections {
     const entry = this.root(root);
     if (entry.agentId !== agentId) return;
     try {
-      const found = await this.deps.findBinary();
-      if (!found.ok) throw new Error(found.error);
-      entry.binary = found.binary;
-      await this.ensureWatcher(entry, found.binary);
+      await this.startRootWatcher(entry);
       const current = await this.currentState(agentId, entry, true);
       if (current) await this.runDecision(agentId, false);
     } catch (error) {
       const agent = this.agents.get(agentId);
       if (agent?.root === root) {
         agent.lastError = errorText(error);
-        agent.dueForRetry = true;
+        agent.needsResend = true;
       }
       this.deps.log(`restoring ${root} failed: ${errorText(error)}`);
     }
@@ -540,6 +600,12 @@ export class Connections {
       this.roots.set(root, entry);
     }
     return entry;
+  }
+
+  private async startRootWatcher(entry: RootConnection): Promise<WatcherPort> {
+    const found = await this.deps.findBinary();
+    if (!found.ok) throw new Error(found.error);
+    return this.ensureWatcher(entry, found.binary);
   }
 
   private chain<T>(root: string, work: () => Promise<T>): Promise<T> {
@@ -602,9 +668,12 @@ export class Connections {
       const doc = await watcher.fetchComments();
       const previousHash = entry.commentsHash;
       this.rememberDoc(entry, doc);
-      if (previousHash === undefined || previousHash === entry.commentsHash) return;
-      if (this.deps.settings().mode !== "auto" || !entry.agentId) return;
-      this.armQuiet(entry);
+      const agentId = entry.agentId;
+      const agent = agentId ? this.agents.get(agentId) : undefined;
+      if (!agentId || !agent || agent.mode === "review") return;
+      // Also after a failure: a restore that failed before reading the comments left no hash.
+      if (previousHash === entry.commentsHash && !agent.needsResend) return;
+      await this.runDecision(agentId, false);
     }).catch((error) => this.deps.log(`state event for ${entry.root} failed: ${errorText(error)}`));
   }
 
@@ -618,70 +687,6 @@ export class Connections {
     entry.commentsHash = commentsHash(doc);
   }
 
-  private armQuiet(entry: RootConnection): void {
-    if (this.stopped) return;
-    const now = this.deps.clock.now();
-    const settings = this.deps.settings();
-    const firstChangeAt = entry.quiet?.firstChangeAt ?? now;
-    if (entry.quiet) {
-      entry.quiet.cancelled = true;
-      this.deps.clock.clearTimeout(entry.quiet.handle);
-    }
-    const at = Math.min(now + settings.quietSeconds * 1000, firstChangeAt + settings.maxWaitSeconds * 1000);
-    const timer: QuietTimer = { handle: undefined, firstChangeAt, cancelled: false };
-    timer.handle = this.deps.clock.setTimeout(() => {
-      if (timer.cancelled) return;
-      if (entry.quiet === timer) entry.quiet = undefined;
-      void this.chain(entry.root, async () => {
-        const agentId = entry.agentId;
-        if (agentId) await this.runDecision(agentId, false);
-      }).catch((error) => this.deps.log(`quiet decision for ${entry.root} failed: ${errorText(error)}`));
-    }, Math.max(0, at - now));
-    entry.quiet = timer;
-  }
-
-  private syncRetryInterval(): void {
-    if (this.stopped || this.agents.size === 0) {
-      if (this.retryInterval !== undefined) this.deps.clock.clearInterval(this.retryInterval);
-      this.retryInterval = undefined;
-      return;
-    }
-    if (this.retryInterval === undefined) {
-      this.retryInterval = this.deps.clock.setInterval(() => void this.retryTick(), RETRY_INTERVAL_MS);
-    }
-  }
-
-  private cancelQuiet(entry: RootConnection): void {
-    if (!entry.quiet) return;
-    entry.quiet.cancelled = true;
-    this.deps.clock.clearTimeout(entry.quiet.handle);
-    entry.quiet = undefined;
-  }
-
-  private async retryTick(): Promise<void> {
-    if (this.retryRunning || this.stopped) return;
-    this.retryRunning = true;
-    try {
-      await this.ensureRestored();
-      if (this.deps.settings().mode !== "auto") return;
-      const due = [...this.agents.entries()].filter(([agentId, agent]) => {
-        const entry = this.roots.get(agent.root);
-        return agent.dueForRetry && entry?.agentId === agentId && !entry.quiet;
-      });
-      for (const [agentId, agent] of due) {
-        await this.chain(agent.root, async () => {
-          if (!agent.dueForRetry) return;
-          if (this.root(agent.root).watcher) await this.runDecision(agentId, false);
-          else await this.restoreRoot(agent.root, agentId);
-        });
-      }
-    } catch (error) {
-      this.deps.log(`retry tick failed: ${errorText(error)}`);
-    } finally {
-      this.retryRunning = false;
-    }
-  }
-
   private async currentState(agentId: string, entry: RootConnection, clearPending: boolean): Promise<StoredState | null> {
     if (entry.agentId !== agentId) return null;
     const snapshot = await this.deps.agents.refresh(agentId);
@@ -690,6 +695,8 @@ export class Connections {
       return null;
     }
     let state = cloneState(snapshot.state);
+    const agent = this.agents.get(agentId);
+    if (agent) agent.mode = state.mode ?? "immediate";
     if (clearPending && state.pending) {
       const pending = state.pending;
       const queue = await this.deps.agents.queueList(agentId);
@@ -716,10 +723,9 @@ export class Connections {
           // M2 may never have reached the queue. Remove M2's claimed notifications so the next
           // decision sends every one of its keys again; a duplicate is safer than a lost thread.
           for (const key of pending.keys) delete state.notified[key];
-          // A status poll can be the caller: make sure the retry tick sends them even if no
-          // comment changes again.
-          const agent = this.agents.get(agentId);
-          if (agent) agent.dueForRetry = true;
+          // A status poll can be the caller: the pill then offers Retry. In Immediate mode the next
+          // change sends them too.
+          if (agent) agent.needsResend = true;
         }
         await this.deps.agents.setState(agentId, state);
       }
@@ -727,40 +733,56 @@ export class Connections {
     return state;
   }
 
-  private async runDecision(agentId: string, sendAll: boolean): Promise<DecisionResult> {
+  /**
+   * `sendAll` is a submit: it also sends an overall-only change and a held message's threads.
+   * `mode`, when given, is stored with the outcome; a failed send leaves the old mode.
+   */
+  private async runDecision(agentId: string, sendAll: boolean, mode?: SendMode): Promise<DecisionResult> {
     const agent = this.agents.get(agentId);
     if (!agent) return { ok: true, sent: 0 };
     const entry = this.root(agent.root);
-    if (entry.agentId !== agentId || (!sendAll && this.deps.settings().mode !== "auto")) {
-      return { ok: true, sent: 0 };
-    }
+    if (entry.agentId !== agentId) return { ok: true, sent: 0 };
     try {
       const stored = await this.currentState(agentId, entry, true);
       if (!stored) return { ok: false, sent: 0, forgotten: true, error: "Agent is unavailable or archived" };
+      if (!sendAll && (stored.mode ?? "immediate") === "review") return { ok: true, sent: 0 };
       if (!entry.watcher) throw new Error("Review Relay watcher is not running");
       const doc = await entry.watcher.fetchComments();
       this.rememberDoc(entry, doc);
       const next = decide(doc, stored);
-      const keys = sendAll ? next.waiting.map((thread) => thread.key) : next.fresh.map((thread) => thread.key);
-      const shouldSend = keys.length > 0 || next.overallChanged;
+      // Threads already in a message are not listed again. A message that is still queued carries its
+      // own threads into the replacement (`deliver`), so a held one is resent whole by a submit.
+      const keys = next.fresh.map((thread) => thread.key);
+      const waitingKeys = new Set(next.waiting.map((thread) => thread.key));
+      const heldStillWaiting =
+        sendAll &&
+        stored.pending !== undefined &&
+        stored.pending.keys.some((key) => waitingKeys.has(key)) &&
+        (await this.isHeld(agentId, stored.pending.messageId));
+      // An overall change alone waits for the next message or a submit: the comment box saves at
+      // each pause in typing.
+      const shouldSend = keys.length > 0 || (sendAll && (next.overallChanged || heldStillWaiting));
       if (!shouldSend) {
         let state = stored;
-        // Send now with nothing waiting: a message held after Stop is out of date, so drop it rather
-        // than leave it to go out with the user's next prompt. The timers leave it alone.
+        // Submit with nothing waiting: a message held after Stop is out of date, so drop it rather
+        // than leave it to go out with the user's next prompt. A comment change leaves it alone.
         if (sendAll && stored.pending && (await this.isHeld(agentId, stored.pending.messageId))) {
           const withdrawn = await this.deps.agents.withdraw(agentId, stored.pending.messageId);
           if (withdrawn.withdrawn) state = withoutPending(stored);
         }
-        if (state !== stored || !sameNotified(stored.notified, next.pruned) || stored.overallHash !== next.nextOverallHash) {
-          await this.deps.agents.setState(agentId, { ...state, notified: next.pruned, overallHash: next.nextOverallHash });
+        // An unsent overall change keeps its old hash, so it still counts as changed next time.
+        const overallHash = next.overallChanged ? stored.overallHash : next.nextOverallHash;
+        const modeChanges = mode !== undefined && mode !== (stored.mode ?? "immediate");
+        if (state !== stored || modeChanges || !sameNotified(stored.notified, next.pruned) || stored.overallHash !== overallHash) {
+          await this.deps.agents.setState(agentId, withMode({ ...state, notified: next.pruned, overallHash }, mode));
         }
-        agent.dueForRetry = false;
+        if (mode !== undefined) agent.mode = mode;
+        agent.needsResend = false;
         agent.failing = false;
         agent.lastError = null;
         return { ok: true, sent: 0, nothing: true };
       }
-      const delivered = await this.deliver(agentId, keys, next.overallChanged, "notification", doc, next.pruned);
-      if (delivered.ok) agent.dueForRetry = false;
+      const delivered = await this.deliver(agentId, keys, next.overallChanged, "notification", doc, next.pruned, mode);
       return {
         ok: delivered.ok,
         sent: delivered.ok ? keys.length : 0,
@@ -769,7 +791,7 @@ export class Connections {
         reported: delivered.reported,
       };
     } catch (error) {
-      agent.dueForRetry = true;
+      agent.needsResend = true;
       agent.lastError = errorText(error);
       this.deps.log(`decision for ${agentId} failed: ${agent.lastError}`);
       return { ok: false, sent: 0, error: agent.lastError };
@@ -783,6 +805,7 @@ export class Connections {
     kind: "start" | "notification",
     doc: CommentsDoc,
     baseNotified?: Record<string, number>,
+    mode?: SendMode,
   ): Promise<DeliveryResult> {
     const agent = this.agents.get(agentId);
     if (!agent) return { ok: true, reported: false, forgotten: false };
@@ -818,7 +841,7 @@ export class Connections {
         if (previous.notified[key] !== undefined) notified[key] = previous.notified[key];
       }
       const messageId = this.deps.newId();
-      const next: StoredState = {
+      const next: StoredState = withMode({
         ...previous,
         notified,
         overallHash: overallHashOf(doc.overall),
@@ -829,7 +852,7 @@ export class Connections {
           sentAt: now,
           ...(merge ? { supersedes: merge.messageId } : {}),
         },
-      };
+      }, mode);
       const selected = new Set(allKeys);
       const text = kind === "start"
         ? startMessage({
@@ -862,9 +885,10 @@ export class Connections {
         }
         return this.deliveryFailed(agentId, errorText(error));
       }
-      agent.dueForRetry = false;
+      agent.needsResend = false;
       agent.failing = false;
       agent.lastError = null;
+      if (mode !== undefined) agent.mode = mode;
       if (merge) {
         try {
           if (!withdrawFirst) await this.deps.agents.withdraw(agentId, merge.messageId);
@@ -884,10 +908,10 @@ export class Connections {
   private async deliveryFailed(agentId: string, message: string): Promise<DeliveryResult> {
     const agent = this.agents.get(agentId);
     if (!agent) return { ok: false, reported: false, forgotten: false, error: message };
-    agent.dueForRetry = true;
+    agent.needsResend = true;
     agent.lastError = message;
     this.deps.log(`send to ${agentId} failed: ${message}`);
-    // One row per run of failures from the timers; `reported` says whether this call wrote it, so a
+    // One row per run of failures; `reported` says whether this call wrote it, so a
     // command can still answer the user during that run.
     if (agent.failing) return { ok: false, reported: false, forgotten: false, error: message };
     agent.failing = true;
@@ -898,24 +922,18 @@ export class Connections {
   private async disconnectOther(agentId: string, root: string): Promise<string> {
     const snapshot = await this.deps.agents.refresh(agentId);
     const title = snapshot?.title ?? agentId;
-    this.cancelQuiet(this.root(root));
     if (snapshot && !snapshot.archived) {
       await this.deps.agents.setState(agentId, null);
     }
     await this.withdrawPending(agentId, snapshot?.state ?? null);
     if (snapshot && !snapshot.archived) await this.append(agentId, "info", "Moved to another agent");
     this.agents.delete(agentId);
-    this.syncRetryInterval();
     return title;
   }
 
   private async forgetOnChain(agentId: string, entry: RootConnection, state: StoredState | null): Promise<void> {
-    if (entry.agentId === agentId) {
-      this.cancelQuiet(entry);
-      entry.agentId = undefined;
-    }
+    if (entry.agentId === agentId) entry.agentId = undefined;
     this.agents.delete(agentId);
-    this.syncRetryInterval();
     await this.withdrawPending(agentId, state);
     await this.stopWatcherIfUnused(entry);
   }
@@ -934,6 +952,10 @@ export class Connections {
 
   private async stopWatcherIfUnused(entry: RootConnection): Promise<void> {
     if ([...this.agents.values()].some((agent) => agent.root === entry.root)) return;
+    await this.dropWatcher(entry);
+  }
+
+  private async dropWatcher(entry: RootConnection): Promise<void> {
     const watcher = entry.watcher;
     if (!watcher) return;
     entry.watcher = undefined;
