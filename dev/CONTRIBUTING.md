@@ -1,0 +1,80 @@
+# Contributing
+
+## Prerequisites
+
+- Node 24, the version used by CI.
+- npm with support for `lockfileVersion` 3, the format of `package-lock.json`.
+
+## Setup and checks
+
+Run these commands from the repository root:
+
+```bash
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+```
+
+## Workspaces and plugin layout
+
+The plugins are npm workspaces with one lock file at the root and a shared `tsconfig.base.json`. Each plugin has its own
+version in `plugins/<id>/package.json`; the private root package has no release version. After changing a plugin's
+version or dependencies, run `npm install` at the root and commit the updated `package-lock.json`.
+
+A plugin must be self-contained under `plugins/<id>/`: Paseo's compiler rejects relative imports from outside its
+folder. Paseo reads its `paseo-plugin.json`, `README.md`, and `OVERVIEW.md`. A plugin's entries are `index.client.tsx`
+(the app) and `index.server.ts` (the daemon); it needs at least one. Put other code modules only in `client/`,
+`server/`, or `shared/`.
+
+A plugin with runtime dependencies needs a `build` step in its `paseo-plugin.json`, since Paseo installs none by itself:
+
+```json
+"build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]]
+```
+
+## Add a plugin
+
+1. Create it with `paseo plugin init plugins/<id>`.
+2. Replace its `tsconfig.json` with one like the other plugins', which extends `../../tsconfig.base.json`, and give its
+   `package.json` the `typecheck` and `test` scripts.
+3. Run `npm install` at the root and commit `package-lock.json`; `npm ci` fails without it.
+4. Add the plugin to the table in the root `README.md`.
+
+## Review Relay end-to-end tests
+
+Review Relay's daemon and UI end-to-end tests run by hand, not as part of `npm test`. Follow the [Review Relay
+instructions](../plugins/review-relay/README.md#end-to-end-test). Run them before each Review Relay release and after
+each Paseo update: they are the checks most likely to catch a change in Paseo that the unit tests cannot see.
+
+## Commit messages
+
+Commit subjects and pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
+Start with one of these types, an optional scope in parentheses, and an optional `!` for a breaking change:
+
+| Type | Use for |
+| --- | --- |
+| `docs` | Documentation, plans, and contributor guidance |
+| `feat` | New plugin features |
+| `fix` | Bug fixes |
+| `refactor` | Code restructuring without a behavior change |
+| `test` | Test changes |
+| `ci` | Workflows under `.github/` |
+| `build`, `chore`, `perf`, `revert`, `style` | As defined by the convention |
+
+Use the affected plugin's ID as the scope, for example `feat(review-relay): …` or `fix(claude-enhancements): …`.
+Repository-wide changes need no scope, for example `docs: separate contributor and user documentation`. Use `!` only for
+an actual breaking change and explain it in the commit body.
+
+Earlier history is not rewritten. Pull requests are squash-merged, so the pull request title becomes the subject on
+`main`.
+
+## Release
+
+Each plugin is released on its own:
+
+1. Raise `version` in the plugin's `package.json`, and run `npm install` at the root so `package-lock.json` follows.
+2. Run `npm run typecheck` and `npm test`. For review-relay, also run its [end-to-end
+   test](../plugins/review-relay/README.md#end-to-end-test).
+3. Open a pull request; it is squash-merged.
+4. Tag the merge commit with an annotated tag `<id>-v<version>` and push the tag. Never move a pushed tag. There are no
+   GitHub releases.
