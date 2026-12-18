@@ -1,0 +1,38 @@
+# paseo-plugins
+
+## Purpose and layout
+
+- Independent Paseo plugins live in npm workspaces under `plugins/<id>/`.
+- Keep each plugin self-contained: relative runtime imports cannot leave its folder.
+- Paseo reads each plugin's `paseo-plugin.json`, `README.md`, and `OVERVIEW.md`.
+- A plugin's entries are `index.client.tsx` (the app) and `index.server.ts` (the daemon); it needs at least one. Put
+  other code modules only in `client/`, `server/`, or `shared/`.
+- A plugin with runtime dependencies needs a `build` step in `paseo-plugin.json`, since Paseo installs none itself.
+
+## Commands
+
+Run from the repository root:
+
+```bash
+npm ci --ignore-scripts
+npm run typecheck
+npm test
+```
+
+Review Relay's end-to-end tests are manual; see [its README](plugins/review-relay/README.md#end-to-end-test).
+
+## Documentation
+
+- Plugin usage: the plugin's Paseo-owned `README.md` and `OVERVIEW.md`.
+- Design and plans: `docs/plans/` and `plugins/claude-enhancements/docs/design.md`.
+- Contributor workflow and releases: [dev/CONTRIBUTING.md](dev/CONTRIBUTING.md).
+- Harness support: [.agents/README.md](.agents/README.md).
+
+## Git and releases
+
+- Commit subjects and PR titles use Conventional Commits. Use the plugin ID as the scope, for example
+  `feat(review-relay): …`; use no scope for repository-wide changes such as `docs: …`.
+- Pull requests are squash-merged.
+- Plugins release independently. Create an annotated `<id>-v<version>` tag on the merge commit and never move a pushed
+  tag.
+- There are no GitHub releases.
