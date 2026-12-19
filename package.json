@@ -12,6 +12,7 @@
     "validate": "node dev/scripts/validate-plugins.mjs",
     "check": "npm run validate && npm run typecheck && npm test",
     "release:check": "node dev/scripts/release-check.mjs",
-    "audit:check": "node dev/scripts/audit-check.mjs"
+    "audit:check": "node dev/scripts/audit-check.mjs",
+    "coverage": "npm run coverage --workspaces"
   }
 }

@@ -23,6 +23,23 @@ a required check; a pull request should not be merged while the macOS one fails.
 - required documents, the current-version changelog section, entrypoints and the plugin-root layout;
 - package `files` entries, build steps for runtime dependencies and import boundaries.
 
+## Test coverage
+
+`npm run coverage` runs each plugin's tests with Node's built-in coverage (`--experimental-test-coverage`, still
+experimental in Node 24) and prints a table per plugin. CI runs it as the `coverage` job, which is not a required
+check. It is a report, not a gate: no threshold fails it, and a falling number is a reason to look, not to block.
+
+The table lists only the files the tests load. The entries (`index.server.ts`, `index.client.tsx`), the client UI in
+`.tsx` files and modules imported only for their types are missing, so "all files" is not the coverage of the whole
+plugin. The opt-in Review Relay real-binary test, which also exercises `watcher.ts`, does not run under coverage.
+
+Baseline on 2026-12-19, Node 24 in CI, commit 30ffe1b:
+
+| Plugin | Lines | Branches | Functions | Source files no test loads |
+| --- | --- | --- | --- | --- |
+| claude-enhancements | 91.46% | 92.87% | 91.49% | `index.*`, `client/settings-screen.tsx`, `shared/guard.ts` |
+| review-relay | 95.41% | 84.96% | 91.11% | `index.*`, `client/*.tsx`, `client/web.ts` |
+
 ## Workspaces and plugin layout
 
 The plugins are npm workspaces with one lock file at the root and a shared `tsconfig.base.json`. Each plugin has its own

@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"server/*.test.ts\""
+    "test": "node --test \"server/*.test.ts\"",
+    "coverage": "node --test --experimental-test-coverage \"server/*.test.ts\""
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.19.3",
