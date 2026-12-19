@@ -153,8 +153,8 @@ the `ws` package already in `node_modules`, no browser download, no Playwright).
 - Submit review sends it and returns to Immediate;
 - pressing Immediate with a held comment submits it;
 - Disconnect removes the pill;
-- the plugin's settings page shows "Binary lookup", with the configured binary in use, found in place 1, and all four
-  places listed (0.4.0).
+- the plugin's settings page answers under "Binary lookup" with the configured binary and "No download is needed", with
+  the places folded, and "Show" lists all four, the setting marked in use (0.4.0).
 
 It passed 13/13 for 0.3.0 and 14/14 for 0.4.0. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares
 `run.mjs`'s lock, so the two never run at once. On failure it keeps the test folder with screenshots in its `ui/`

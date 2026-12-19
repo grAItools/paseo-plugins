@@ -166,21 +166,35 @@ async function main() {
   const gone = await until("pill gone", async () => !(await browser.find("^Review · ")), 20_000, 500).catch(() => false);
   check("7 Disconnect removes the pill", gone && !(await rpc("review.status", { agentId: a })).connected);
 
-  // The plugin's settings screen: the binary lookup shows the configured binary as the one in use.
+  // The plugin's settings screen: the binary lookup answers with the configured binary, and "Show"
+  // lists the four places, that one marked in use.
   await browser.navigate(`http://${env.listen}/settings/hosts/${serverId}/plugins/review-relay`);
-  const lookup = await until("binary lookup", async () => {
+  const lookupText = async () => {
     const text = await browser.text();
-    return text.includes("Binary lookup") && /Uses review-relay \d+\.\d+\.\d+/.test(text) ? text : null;
-  }, 30_000, 500).catch(() => null);
+    const start = text.indexOf("Binary lookup");
+    const end = text.indexOf("Download Review Relay", start);
+    return start >= 0 && end > start ? text.slice(start, end) : "";
+  };
+  const folded = await until("binary lookup", async () => {
+    const text = await lookupText();
+    return /Uses review-relay \d+\.\d+\.\d+/.test(text) ? text : null;
+  }, 30_000, 500).catch(() => "");
   await browser.screenshot(path.join(shots, "settings.png"));
-  // From the section's title to its last row, whatever the length of the paths in between.
-  const start = lookup ? lookup.indexOf("Binary lookup") : -1;
-  const end = lookup ? lookup.indexOf("Check again", start) : -1;
-  const section = start >= 0 && end > start ? lookup.slice(start, end) : "";
-  check("8 the settings show the binary lookup, with the configured binary in use",
-    section.includes("1. Binary path setting (in use)") && section.includes(REVIEW_RELAY_BINARY) &&
-      section.includes("4. The daemon's PATH"),
-    section.replace(/\s+/g, " ") || "no Binary lookup section");
+  let listed = "";
+  if (folded && (await browser.find("^Show$"))) {
+    await browser.click("^Show$");
+    listed = await until("the places", async () => {
+      const text = await lookupText();
+      return text.includes("4. The daemon's PATH:") ? text : null;
+    }, 10_000, 300).catch(() => "");
+    await browser.screenshot(path.join(shots, "settings-places.png"));
+  }
+  check("8 the settings answer with the configured binary, and Show lists the four places",
+    folded.includes(`${REVIEW_RELAY_BINARY}, from the binary path setting. No download is needed.`) &&
+      !folded.includes("1. The binary path setting:") &&
+      listed.includes(`1. The binary path setting: `) && listed.includes(`at ${REVIEW_RELAY_BINARY} (in use)`) &&
+      listed.includes("4. The daemon's PATH:"),
+    (listed || folded).replace(/\s+/g, " ") || "no Binary lookup section");
 }
 
 // Ctrl+C or a kill would skip `finally`: turn either into a failure, so the cleanup still runs.

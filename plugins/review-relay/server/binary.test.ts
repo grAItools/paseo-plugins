@@ -354,7 +354,7 @@ test("the report with nothing anywhere lists every place as empty and uses none"
       ],
     );
     assert.equal(report.locations[1]!.where, path.join(dir, "extensions.json"));
-    assert.match(report.locations[1]!.detail ?? "", /extension is not installed/);
+    assert.equal(report.locations[1]!.detail, "not installed");
     assert.equal(report.locations[2]!.where, path.join(dir, "downloads", "bin"));
     assert.match(report.locations[3]!.detail ?? "", /not in any of the 1 PATH folders/);
   });

@@ -88,8 +88,8 @@ find the same review. The popover shows the daemon's value.
 |---|---|---|
 | Binary path | empty | An explicit path to `review-relay` |
 
-Below it, "Binary lookup" shows the places the plugin looks and what it finds there; "Check again" runs the lookup
-again.
+Below it, "Binary lookup" shows the binary the plugin uses and whether a download is needed; "Check again" runs the
+lookup again, and "Show" lists the four places and what each holds.
 
 The send mode is chosen per agent in the pill, not here. 0.2's mode and timing settings are ignored.
 

@@ -182,7 +182,7 @@ async function lookupSources(options: FindBinaryOptions): Promise<Source[]> {
       platformDir === null
         ? `no Review Relay build for ${platform}-${arch}`
         : dir === null
-          ? "the Review Relay extension is not installed in paseo-vscode"
+          ? "not installed"
           : undefined,
   });
 
