@@ -9,8 +9,8 @@ apply to a custom label, so set `autoCompactWindow` explicitly if you rely on it
 
 The usage guard asks running Claude agents to finish their step and end their turn before the 5-hour or weekly usage
 limit, then sends each of them a restart message once the window has reset. It reads the Claude usage Paseo already
-tracks, which Claude Code reports once per query; during long turns it asks Paseo's five-minute cache, so it costs at
-most one usage request every five minutes while agents run, and for an hour after the last work. Background subagents count as work while their agent is idle, and the
+tracks, which Claude Code reports once per query; during long turns it asks Paseo's 15-minute cache, so it costs at
+most one usage request every 15 minutes while agents run, and for an hour after the last work. Background subagents count as work while their agent is idle, and the
 wrap-up message asks agents to stop them. It never messages an agent to measure, and an agent waiting
 for your approval is asked only once you have answered. The threshold adapts by default to how fast usage grows and how many agents run; a
 fixed percentage is an option. Idle agents are not messaged, unless their background subagents still run (a setting, on by default). The restart is skipped while the weekly window is nearly

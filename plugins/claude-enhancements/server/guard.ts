@@ -296,10 +296,10 @@ export class Guard {
   }
 
   /**
-   * Asks Paseo's cache when the reading is 5 minutes old, at most every 5 minutes. A login whose
-   * pushes stopped ages the merged reading too, so this also refreshes it. A failed or empty poll
-   * (Paseo backs off after a 429) keeps the last reading, which ages until the guard warns. A poll
-   * before `after` (a reset) does not count against the five minutes.
+   * Asks Paseo's cache when the reading is 5 minutes old, at most every 5 minutes; the cache answers
+   * with a reading up to 15 minutes old. A login whose pushes stopped ages the merged reading too, so
+   * this also refreshes it. A failed or empty poll keeps the last reading, which ages until the guard
+   * warns. A poll before `after` (a reset) does not count against the five minutes.
    */
   private async poll(after = -Infinity): Promise<void> {
     const now = this.now();

@@ -110,8 +110,11 @@ export const COMPACTION_GAP_MS = 50 * MINUTE;
  * minute), a warm one about 0.25. Rounded up to cover the cold case.
  */
 export const COMPACTION_AGENT_MINUTES = 2;
-/** Older readings make the guard warn instead of acting. */
-export const STALE_MS = 15 * MINUTE;
+/**
+ * Older readings make the guard warn instead of acting. A polled reading can be as old as Paseo's
+ * 15-minute cache, and it ages up to the next poll five minutes later: 25 minutes leaves a margin.
+ */
+export const STALE_MS = 25 * MINUTE;
 export const MIN_THRESHOLD = 50;
 export const MAX_THRESHOLD = 98;
 

@@ -17,8 +17,10 @@ new session had the label and that plugin's `CLAUDE_CODE_PLUGIN_DIRS`.
 
 - The hook is registered only while the switch is on, and added 2 s after the plugin starts ([ADR
   0003](adr/0003-open-hook-only-while-label-on.md)). Turning the switch on or off, and a plugin start, stop or reload
-  while the label is on, reopen every open session. If `label on` is missing from the log after a start, toggle the
-  switch.
+  while the label is on, reopen every open session. In Paseo 0.21.6 and 0.22.1, not in 0.19.3, a session with a turn
+  running, or with background shells, monitors or subagents, is reopened only at its first prompt after that work ends
+  (`agent-manager.js`, `needsPluginSessionReload`), so the label reaches it later. If `label on` is missing from the
+  log after a start, toggle the switch.
 - In both `sdk-cli` to `Paseo` reopens found in the transcripts on 2026-12-02, the earlier prefix was read from the
   cache.
 - **The auto-compact window.** In Claude Code 2.1.334's code the default of about 400k tokens applies only to known
@@ -42,22 +44,32 @@ by themselves after the reset, at as low a cost as possible. The decisions behin
 
 ### Reading usage without disturbing anyone
 
-Paseo 0.19.3 has a built-in Claude usage source. It reads the OAuth usage endpoint with the Claude Code login, keeps a
-five-minute cache, backs off on a 429, and merges into that cache the `rate_limit_event` that Claude Code sends once per
-query, after its first API response (read in `@getpaseo/server` 0.19.3: `claude-usage-source`, `rate-limit-usage.js`,
-`usage-sources/index.js`, and the comment in `providers/claude/agent.js`).
+Paseo has a built-in Claude usage source. It reads the OAuth usage endpoint with the Claude Code login, keeps a cache,
+backs off on a 429, and merges into that cache the `rate_limit_event` that Claude Code sends once per query, after its
+first API response. The cache lasts 15 minutes in Paseo 0.21.6 and 0.22.1, and five in 0.19.3 ([ADR
+0013](adr/0013-age-polled-readings-by-paseos-cache.md)). Read in `@getpaseo/server` 0.19.3, 0.21.6 and 0.22.1:
+`builtin-plugins/claude-usage-source`, `providers/claude/rate-limit-usage.js`, `plugins/usage-sources/index.js`, and
+the comment in `providers/claude/agent.js`.
 
-- The guard subscribes to `status.usage_report_changed` while it is on. Paseo sends it only for a merged
-  `rate_limit_event`, not after its own fetches, so a push comes roughly when an agent starts a turn. This costs no
-  request.
+- The guard subscribes to `status.usage_report_changed` while it is on. Paseo sends it for a merged `rate_limit_event`,
+  not after its own fetches, so a push comes roughly when an agent starts a turn. This costs no request. In 0.21.6 and
+  0.22.1 it also announces a report that turned to an error, which the guard ignores.
 - During long turns no push comes. When the reading is five minutes old while Claude agents run, and before a restart,
   the guard calls `paseo.providers.listUsage()`, at most every five minutes. That answers from the cache, or refetches
-  the usage endpoint once the cache is five minutes old, as the Usage panel does, whether the panel is open or not. So
-  while agents run the guard costs at most one usage request every five minutes, and the call also refreshes the other
-  automatic usage sources. A polled reading is taken as up to five minutes old. A poll that fails or has no Claude
-  report (Paseo backs off after a 429) keeps the last reading, which then ages into the warning below.
+  the usage endpoint once the cache is 15 minutes old, as the Usage panel does, whether the panel is open or not. So
+  while agents run the guard costs at most one usage request every 15 minutes, and the call also refreshes the other
+  automatic usage sources.
+- `listUsage` is Paseo's legacy list: it gives no fetch time per source, only the oldest of all sources. The guard dates
+  a polled reading by that oldest time, but never earlier than 15 minutes ago, the most the cache can hold. Between
+  polls it ages up to five more minutes, so a reading counts as stale, and the guard warns instead of acting, only past
+  25 minutes.
+- A poll that fails or has no Claude report keeps the last reading, which then ages into that warning. A 429 does not
+  show as either: for 30 minutes after one, Paseo answers with the last good report, marked `available` and dated at
+  the failed attempt (`fetchId`, `TRANSIENT_BACKOFF_GRACE_MS`). The fields that tell it apart (`successfulAt`,
+  `refreshDeferred`) are not in the legacy list, and the plugin API offers no other. So a reading can be older than it
+  looks by up to 30 minutes, until pushes resume.
 - A push stamps the whole report as fresh, though Claude Code's event names one window; the other window's numbers may
-  be older than they look, by up to the five-minute poll.
+  be older than they look, by up to the 15-minute cache.
 - Why the guard reads Paseo's cache and not `/usage`: [ADR 0006](adr/0006-read-usage-from-paseo.md).
 
 Several Claude logins: each window keeps the fullest login, so all agents pause for the first login to run out. The
@@ -83,7 +95,7 @@ were working.
 
 Both need work, and the reset more than five minutes away. Work counts as running Claude agents plus running Claude
 subagents (see below); with neither, usage that grew by a percent or more between readings taken more than two minutes
-after the last visible work counts as one agent. A reading older than 15 minutes, or none, pauses nothing: the guard
+after the last visible work counts as one agent. A reading older than 25 minutes, or none, pauses nothing: the guard
 notifies at most every 30 minutes instead.
 
 ### Background subagents
@@ -92,7 +104,7 @@ Claude Code's background subagents (the Agent tool with `run_in_background`) and
 them. Their agent is `idle` in Paseo while they use the limit, and when one finishes, its notification starts a new
 turn. The overruns that led to this section: [ADR 0011](adr/0011-count-and-stop-background-subagents.md).
 
-- Paseo keeps them apart from `backgroundWork`, which lists only shells and monitors (0.19.3 and 0.20.3)
+- Paseo keeps them apart from `backgroundWork`, which lists only shells and monitors (0.19.3 to 0.22.1)
   (`providers/claude/background-work.js` drops the subagent and workflow task types). The guard follows
   `agent.provider_subagents.update` while it is on, an event `observeEvents` accepts with `workspace.read`; the daemon
   sends each subagent's status changes for every agent (`session.js`, `forwardProviderSubagentUpdate`), and timeline
@@ -121,14 +133,14 @@ Paseo has no cancel for plugins, and turn hooks only notify, so a turn cannot be
   the phase (`stopping`, `compacting`, `paused`).
 - **Idle agents get nothing,** except those with running background subagents (above). A message would start a turn, and
   pay the prefill the guard exists to save.
-- **An agent waiting for a permission is marked, not steered.** In 0.19.3 a steer from a plugin denies the agent's
-  pending permission requests (`session.js` sets `clearPendingPermissions`; the Claude provider's `steerActiveTurn`
-  calls `denyPendingPermissionsSupersededBySteer`). The guard steers it at the first tick after the request is answered,
-  if its turn is still running.
+- **An agent waiting for a permission is marked, not steered.** In 0.19.3 to 0.22.1 a steer from a plugin denies the
+  agent's pending permission requests (`session.js` sets `clearPendingPermissions`; the Claude provider's
+  `steerActiveTurn` calls `denyPendingPermissionsSupersededBySteer`). The guard steers it at the first tick after the
+  request is answered, if its turn is still running.
 - A turn that starts during the pause gets the same steer, unless `steerNewTurns` is off. Not in the last two minutes
   before the reset, where a new turn is most likely a resume, for example from Usage Auto Resume, and not within three
-  minutes of the agent's last wrap-up message. In Paseo 0.19.3 a steer into a running turn joins it, and starts no turn;
-  a steer that reaches an agent whose turn has just ended starts a new turn with it (`agent-manager.js`,
+  minutes of the agent's last wrap-up message. In Paseo 0.19.3 to 0.22.1 a steer into a running turn joins it, and
+  starts no turn; a steer that reaches an agent whose turn has just ended starts a new turn with it (`agent-manager.js`,
   `steerOrReplaceActiveTurn`), which must not get the message a second time.
 - The hook payload does not say who started a turn, so a turn another plugin starts during the pause (a compaction by
   Auto Compact for Claude, say) is treated like any other: steered, marked, restarted after the reset.
@@ -171,8 +183,8 @@ the markers.
 
 ### Limits
 
-- **The Paseo client.** `PluginServerContext` has no Paseo client; hooks and RPC handlers get one. In 0.19.3 it is one
-  client per plugin process (`plugin-process.js`), so the guard keeps the first it is handed ([ADR
+- **The Paseo client.** `PluginServerContext` has no Paseo client; hooks and RPC handlers get one. In 0.19.3 to 0.22.1
+  it is one client per plugin process (`plugin-process.js`), so the guard keeps the first it is handed ([ADR
   0010](adr/0010-keep-the-first-paseo-client.md)). Each app calls `guard.connect` as it loads the plugin, and every turn
   boundary of any agent hands it over too. With no app open after a plugin start, the guard waits for the next turn
   boundary; a long turn that began before then is not seen. If the daemon restarts during a pause with no app open, the
@@ -188,6 +200,10 @@ the markers.
   their turns cleanly. For one that hit the limit anyway, whichever resumes first wins, and the other sees the turn and
   does not send a second prompt.
 - **Auto Compact for Claude** may compact the same agents; leave `compactBeforePause` off when it runs.
+- **Workspaces without a project (Paseo 0.22).** The daemon leaves agents in such a workspace out of the agent list,
+  the agent fetch and the subagent updates for a client that does not opt in to `projectlessWorkspaces`. The app and
+  the CLI opt in; the plugin's client does not (`plugin-process.js` declares only `workspaceArchiveWarnings`). So the
+  guard neither counts nor pauses agents there. Read in 0.22.1's `session.js` and `@getpaseo/client`, not seen live.
 
 ## Idle compaction, removed in 0.2.0
 

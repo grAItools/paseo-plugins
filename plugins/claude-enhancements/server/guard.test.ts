@@ -232,11 +232,22 @@ test("a stale reading warns instead of pausing", async () => {
   const { guard, ports, world, clock, settings } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
   await guard.configure(settings);
   await guard.connect(ports);
-  clock.now = START + 20 * MIN;
+  clock.now = START + 26 * MIN;
   world.usage = new Map([["Claude", reading(START, 99, START + 120 * MIN)]]);
   await guard.tick();
   assert.equal(world.sent.length, 0);
   assert.deepEqual(world.notes, ["Claude usage unknown"]);
+});
+
+test("a polled reading as old as Paseo's 15-minute cache, aged by the next poll, still pauses", async () => {
+  const { guard, ports, world, clock, settings } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  await guard.configure(settings);
+  await guard.connect(ports);
+  clock.now = START + 20 * MIN;
+  world.usage = new Map([["Claude", reading(START, 95, START + 120 * MIN)]]);
+  await guard.tick();
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["a", "b"]);
+  assert.deepEqual(world.notes, ["Claude agents paused"]);
 });
 
 test("the guard polls Paseo's cache while agents run and no reading came for 5 minutes", async () => {
