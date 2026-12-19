@@ -104,9 +104,10 @@ npm test
 end-to-end test sets it to a local server. `node scripts/pin-review-relay.mjs v<version>` regenerates
 `server/pin.ts` from the release's `SHA256SUMS`, cross-checked against the GitHub release API's digests.
 
-The test that starts the real binary is opt-in (`REVIEW_RELAY_INTEGRATION=1 npm test`) and runs it with
-temporary `TMPDIR` and `XDG_CONFIG_HOME` so it never touches real reviews. The design, its decision records and its reviews are in
-[dev/docs/review-relay/](../../dev/docs/review-relay/README.md).
+The test that starts the real binary is opt-in (`REVIEW_RELAY_INTEGRATION=1 npm test`). It runs the binary in
+`REVIEW_RELAY_BINARY` when set, otherwise it downloads the pinned release into a temporary folder. It runs it with
+temporary `TMPDIR`, `XDG_CONFIG_HOME` and `HOME` so it never touches real reviews. The design, its decision records
+and its reviews are in [dev/docs/review-relay/](../../dev/docs/review-relay/README.md).
 
 ### End-to-end test
 

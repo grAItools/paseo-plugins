@@ -15,7 +15,8 @@ npm run check
 ```
 
 `npm run check` validates plugins, runs typecheck in every workspace and runs all tests. Run it before opening a PR.
-CI runs `npm run check` on every pull request and on pushes to `main`.
+CI runs `npm run check` on Linux and on macOS for every pull request and push to `main`. Only the Linux job, `check`, is
+a required check; a pull request should not be merged while the macOS one fails.
 `validate-plugins` checks:
 
 - manifest and package identity and the shared lock entry;
@@ -49,6 +50,19 @@ A plugin with runtime dependencies needs a `build` step in its `paseo-plugin.jso
 5. Add `dev/docs/<id>/README.md`, with an empty list of decision records, and list the plugin in
    [dev/docs/README.md](docs/README.md). Its decision records go in `dev/docs/<id>/adr/`.
 6. Add the plugin to the table in the root `README.md`, and run `npm run check`.
+
+## Supported platforms
+
+The plugins support Linux and macOS, and CI tests both. CI's macOS runners are Apple silicon, so Intel Macs are not
+tested. Review Relay's download also pins Windows builds, and its code handles `.exe` names, but nothing tests Windows.
+
+## Review Relay real-binary test
+
+`REVIEW_RELAY_INTEGRATION=1 npm test` also runs Review Relay's opt-in test against the real `review-relay`: the one in
+`REVIEW_RELAY_BINARY` when set, otherwise the release pinned in `server/pin.ts`, downloaded from GitHub through the
+plugin's own installer into a temporary folder. CI runs it on Linux and macOS for every pull request, as the
+`real binary` jobs. They are not required checks, but a pull request that bumps the pin should not be merged while
+they fail.
 
 ## Review Relay end-to-end tests
 
@@ -108,7 +122,7 @@ These are set on GitHub, not in files. Change them only together with this secti
 
 - Pull requests can only be squash-merged, with the pull request title as the subject.
 - `main` cannot be pushed to directly, force-pushed or deleted. A pull request needs the `check` and
-  `conventional commits` checks to pass; no approval is required.
+  `conventional commits` checks to pass; no approval is required. The macOS and real-binary jobs are not required.
 - Tags matching `*-v*` cannot be moved or deleted, by anyone, and only repository admins can create them.
 - Private vulnerability reporting and Dependabot alerts are on.
 
