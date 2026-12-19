@@ -30,7 +30,16 @@ function check(step, condition, evidence) {
   const ok = Boolean(condition);
   results.push({ step, ok });
   console.log(`${ok ? "PASS" : "FAIL"}  ${step}${evidence ? `: ${evidence}` : ""}`);
+  if (!ok) printConsoleProblems();
   return ok;
+}
+
+/** The page's and the frame's console errors/warnings, printed when a check fails. */
+function printConsoleProblems() {
+  const problems = browser?.consoleProblems() ?? [];
+  if (problems.length === 0) return;
+  console.log("     console:");
+  for (const line of problems.slice(-15)) console.log(`       ${line}`);
 }
 
 // One run at a time, shared with run.mjs and ui.mjs: all start agents and reviews.
@@ -127,15 +136,28 @@ async function bridgeComments() {
   return answer.body?.comments ?? [];
 }
 
-/** Finds and presses the app's tab launcher ("+"), then the Review entry. Records whether listed. */
+/**
+ * Finds and presses the app's tab launcher, then the Review entry. The launcher is an icon button
+ * with aria-label "New tab" (two on the page; the innermost one in the workspace header is taken),
+ * so it is found by label, not text.
+ */
 async function openPanelThroughLauncher() {
-  const plus = await until("the + launcher", () => browser.find("^\\+$"), 5_000, 300).catch(() => null);
+  const plus = await browser
+    .evaluate(`(() => {
+      const buttons = [...document.querySelectorAll('[aria-label="New tab"]')];
+      const button = buttons.at(-1);
+      if (!button) return null;
+      const r = button.getBoundingClientRect();
+      return JSON.stringify({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
+    })()`)
+    .catch(() => null);
   if (!plus) {
-    // The "+" is an icon; list the labelled controls so the next run can target it.
+    // List the labelled controls so the next run can retarget.
     const labels = await browser.evaluate(`JSON.stringify([...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label")).filter(Boolean).slice(0, 60))`);
-    return { listed: false, opened: false, how: `no + text button; aria-labels: ${labels}` };
+    return { listed: false, opened: false, how: `no "New tab" button; aria-labels: ${labels}` };
   }
-  await browser.click("^\\+$");
+  const { x, y } = JSON.parse(plus);
+  await browser.clickAt(x, y);
   const entry = await until("the Review panel entry", () => browser.find("^Review$"), 5_000, 200).catch(() => null);
   if (!entry) {
     await browser.press("Escape");
@@ -219,9 +241,28 @@ async function main() {
   check("0 the + launcher lists the review panel", launcher.listed, launcher.how);
   if (!check("0 the review panel opens", panelVisible, launcher.opened ? launcher.how : "via /review-relay view")) return;
   await browser.screenshot(path.join(shots, "panel-open.png"));
+  // The pane logs its lifecycle to the console (b): waiting for the frame is where a wedged page
+  // load shows up, so surface the pane's own lines alongside the checks.
+  const paneLines = () =>
+    (browser.consoleEntries() ?? [])
+      .filter((entry) => entry.text.includes("[review-relay pane]"))
+      .map((entry) => `${entry.level}: ${entry.text}`);
+  await until("the pane's page request logged", async () => paneLines().some((line) => line.includes("page request")), 5_000, 200).catch(() => null);
+  const logged = paneLines();
+  console.log(`note: pane console so far: ${logged.length === 0 ? "nothing captured" : ""}`);
+  for (const line of logged) console.log(`       ${line}`);
 
   // (a) the frame renders the file list and a highlighted diff. The viewer's DOM lives in the
   // sandboxed iframe, reached through BiDi's child context (Browser.frameEvaluate).
+  await sleep(3000);
+  const frames = await browser.evaluate(`JSON.stringify([...document.querySelectorAll("iframe")].map((f) => ({ srcdoc: f.srcdoc.length, sandbox: f.getAttribute("sandbox"), w: f.offsetWidth, h: f.offsetHeight, title: f.title, docText: (() => { try { return f.contentDocument ? "accessible" : "null"; } catch (e) { return "blocked"; } })() })))`);
+  console.log(`note: iframes in the page: ${frames}`);
+  try {
+    const tree = await browser.command("browsingContext.getTree", {});
+    console.log(`note: browsing contexts: ${JSON.stringify(tree).slice(0, 600)}`);
+  } catch (error) {
+    console.log(`note: getTree failed: ${error?.message ?? error}`);
+  }
   const frameReady = () => browser.frameEvaluate("document.querySelector('#tree') ? document.body.innerText : null");
   const rendered = await until("the viewer page in the frame", frameReady, 60_000, 1000).catch(() => null);
   const filesListed = rendered && rendered.includes("committed.ts") && rendered.includes("uncommitted.txt");
@@ -366,7 +407,10 @@ try {
 } finally {
   const failed = results.some((r) => !r.ok);
   try {
-    if (failed && browser) await browser.screenshot(path.join(shots, "failure.png")).catch(() => undefined);
+    if (failed && browser) {
+      await browser.screenshot(path.join(shots, "failure.png")).catch(() => undefined);
+      browser.dumpConsole(path.join(shots, "console.log"));
+    }
     await browser?.close();
     if (env) left = await env.cleanup({ keep: failed });
     if (left.length > 0) console.log(`FAIL  cleanup: still running ${left.join(", ")}`);

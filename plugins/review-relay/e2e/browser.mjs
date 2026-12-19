@@ -68,13 +68,29 @@ export class Browser {
     browser.ws.on("message", (data) => {
       const message = JSON.parse(data);
       const answer = message.id !== undefined ? browser.pending.get(message.id) : undefined;
-      if (!answer) return;
-      browser.pending.delete(message.id);
-      answer(message);
+      if (answer) {
+        browser.pending.delete(message.id);
+        answer(message);
+        return;
+      }
+      // Events arrive with no id. Console entries are kept for failure reports.
+      if (message.type === "event" && message.method === "log.entryAdded") {
+        const entry = message.params ?? {};
+        browser.console.push({
+          level: entry.level ?? "unknown",
+          text: String(entry.text ?? "").slice(0, 2_000),
+          realm: entry.source?.realm ?? null,
+          context: entry.source?.context ?? null,
+          time: new Date().toISOString(),
+        });
+      }
     });
     await browser.command("session.new", { capabilities: {} });
     browser.context = (await browser.command("browsingContext.getTree", {})).contexts[0].context;
     await browser.command("browsingContext.setViewport", { context: browser.context, viewport: { width: 1400, height: 900 } });
+    // Console capture: log.entryAdded covers console.log/error and uncaught errors in the page and
+    // its iframes; each entry names the browsing context it came from.
+    await browser.command("session.subscribe", { events: ["log.entryAdded"] });
     return browser;
   }
 
@@ -84,6 +100,7 @@ export class Browser {
     this.context = null;
     this.sequence = 0;
     this.pending = new Map();
+    this.console = [];
   }
 
   command(method, params) {
@@ -252,6 +269,26 @@ export class Browser {
     return this.frameEvaluate("document.body.innerText");
   }
 
+  /**
+   * The console entries captured so far: `{level, text, realm, context, time}`. `context` is the
+   * browsing context (the page, or the frame's), so the pane's `[review-relay pane]` lines are
+   * told apart from the viewer page's own.
+   */
+  consoleEntries() {
+    return [...this.console];
+  }
+
+  /**
+   * The console's errors and warnings, one per line, newest last. BiDi names the level "warn" but
+   * the payload may say "warning"; both are kept. An entry's origin is "in frame" only when its
+   * context is not the page's own (the page and an iframe are distinct browsing contexts).
+   */
+  consoleProblems() {
+    return this.console
+      .filter((entry) => ["error", "warn", "warning"].includes(entry.level))
+      .map((entry) => `[${entry.level}${entry.context && entry.context !== this.context ? " in frame" : ""}] ${entry.text}`);
+  }
+
   /** Real pointer input at the center of the element `find(pattern)` returns. */
   async click(pattern) {
     const target = await this.find(pattern);
@@ -275,6 +312,12 @@ export class Browser {
   async screenshot(file) {
     const { data } = await this.command("browsingContext.captureScreenshot", { context: this.context });
     writeFileSync(file, Buffer.from(data, "base64"));
+  }
+
+  /** Writes every captured console entry, newest last, for a failure's shots folder. */
+  dumpConsole(file) {
+    const lines = this.console.map((entry) => `${entry.time} [${entry.level}]${entry.context === this.context ? "" : " frame"}: ${entry.text}`);
+    writeFileSync(file, `${lines.join("\n")}\n`);
   }
 
   async close() {

@@ -3,10 +3,15 @@
 // events cross the frame boundary as postMessages that this component bridges to the plugin's RPCs
 // and event subscription. The browser-tab viewer (viewer-screen.tsx) stays as the fallback for
 // apps without `HtmlFrame`.
+//
+// The page load does NOT go through React Query: a workspace panel's tree may not carry a
+// QueryClient (unconfirmed for panels; the SDK supplies none itself), and a query whose queryFn
+// never settles shows the spinner forever. The RPC is called directly with local state and a
+// 20 s bound, so a wedged load becomes a diagnosable error. Every lifecycle step logs with a
+// `[review-relay pane]` prefix, which the spike harness captures from the page console.
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { useRpc, useSubscription } from "@getpaseo/plugin/client";
 import * as ui from "@getpaseo/plugin/client/ui";
-import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { z } from "zod";
@@ -20,6 +25,14 @@ import {
 /** Panel params: `{}` is valid, so the pane shows in the "+" launcher. */
 export const viewerPanelParams = z.object({ kind: z.enum(["branch", "files"]).default("branch") });
 export type ViewerPanelParams = z.output<typeof viewerPanelParams>;
+
+/** A page load that has not answered within this long becomes an error, not an endless spinner. */
+const PAGE_TIMEOUT_MS = 20_000;
+
+type PageState =
+  | { status: "loading" }
+  | { status: "ok"; html: string; ms: number }
+  | { status: "error"; error: string; ms: number };
 
 /** The pane's messages with the page, protocol `review-relay-pane` v1 (server/pane.ts has the other half). */
 type PageMessage =
@@ -52,12 +65,16 @@ function shard(message: HostMessage): HostMessage[] {
  * every file). The frame's messages are handled by `onMessage`; events flow back through
  * `frameRef.current.postMessage`.
  */
-export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigation }: PluginWorkspacePanelProps<ViewerPanelParams>) {
+export function ViewerPanel({ theme, layout, workspaceId, params, tab }: PluginWorkspacePanelProps<ViewerPanelParams>) {
   const kind: ViewerKind = params.kind ?? "branch";
   const frameRef = useRef<ui.HtmlFrameHandle | null>(null);
   const [errors, setErrors] = useState<string[]>([]);
   const [clipboard, setClipboard] = useState<string | null>(null);
+  const [pageState, setPageState] = useState<PageState>({ status: "loading" });
   const page = useRpc(viewerPageRpc);
+  // useRpc may return a new function each render: keep the effect keyed on the inputs only.
+  const pageRef = useRef(page);
+  pageRef.current = page;
   const request = useRpc(viewerRequestRpc);
 
   useEffect(() => {
@@ -67,11 +84,45 @@ export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigatio
     };
   }, [kind, tab]);
 
-  const query = useQuery({
-    queryKey: ["review-relay", "viewer-page", workspaceId, kind],
-    queryFn: () => page({ workspaceId, kind }),
-    staleTime: Infinity,
-  });
+  // The page load: one direct RPC, bounded, observable. Not React Query (see the header).
+  useEffect(() => {
+    let active = true;
+    const startedAt = performance.now();
+    setPageState({ status: "loading" });
+    console.log(`[review-relay pane] page request: workspace ${workspaceId}, kind ${kind}`);
+    const timeout = setTimeout(() => {
+      if (!active) return;
+      const ms = Math.round(performance.now() - startedAt);
+      console.error(`[review-relay pane] page request gave no answer in ${PAGE_TIMEOUT_MS / 1000} s`);
+      setPageState({ status: "error", error: `no answer from review.viewer.page in ${PAGE_TIMEOUT_MS / 1000} s`, ms });
+    }, PAGE_TIMEOUT_MS);
+    pageRef.current({ workspaceId, kind }).then(
+      (answer) => {
+        if (!active) return;
+        clearTimeout(timeout);
+        const ms = Math.round(performance.now() - startedAt);
+        if (answer.ok && answer.html) {
+          console.log(`[review-relay pane] page resolved in ${ms} ms (${Math.round(answer.html.length / 1024)} KB)`);
+          setPageState({ status: "ok", html: answer.html, ms });
+        } else {
+          console.error(`[review-relay pane] page failed in ${ms} ms: ${answer.error ?? "no html"}`);
+          setPageState({ status: "error", error: answer.error ?? "the viewer returned no page", ms });
+        }
+      },
+      (error: unknown) => {
+        if (!active) return;
+        clearTimeout(timeout);
+        const ms = Math.round(performance.now() - startedAt);
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`[review-relay pane] page rejected in ${ms} ms: ${message}`);
+        setPageState({ status: "error", error: message, ms });
+      },
+    );
+    return () => {
+      active = false;
+      clearTimeout(timeout);
+    };
+  }, [workspaceId, kind]);
 
   const subscription = useSubscription(viewerEventsSubscription, { workspaceId, kind }, (event) => {
     frameRef.current?.postMessage({ v: 1, type: "event", name: event.name, ...(event.data === undefined ? {} : { data: event.data }) });
@@ -81,9 +132,12 @@ export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigatio
     setErrors((current) => [...current.slice(-4), line]);
   }, []);
 
-  // A closed or failed subscription shows in the pane's own bar, not just the log: report it from
-  // an effect, since the updater must not run during render.
+  // The subscription's state changes are pane lifecycle too: report from an effect, never render.
   useEffect(() => {
+    if (subscription.status === "connecting") console.log("[review-relay pane] events connecting");
+    else if (subscription.status === "live") console.log("[review-relay pane] events live");
+    else if (subscription.status === "closed") console.log("[review-relay pane] events closed");
+    else console.error(`[review-relay pane] events error: ${subscription.error.message}`);
     if (subscription.status === "error") pushError(`events: ${subscription.error.message}`);
   }, [subscription, pushError]);
 
@@ -93,11 +147,13 @@ export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigatio
       const decoded = message as PageMessage;
       if (!decoded || decoded.v !== 1) return;
       if (decoded.type === "hello") {
+        console.log("[review-relay pane] frame said hello; answering ready");
         frameRef.current?.postMessage({ v: 1, type: "ready" });
         return;
       }
       if (decoded.type === "clipboard") {
         // The frame's sandbox has no clipboard API (the shim installs a stand-in); the host copies.
+        console.log(`[review-relay pane] clipboard: ${decoded.text.slice(0, 80)}`);
         void ui
           .copyText(decoded.text)
           .then(() => setClipboard(decoded.text))
@@ -105,13 +161,17 @@ export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigatio
         return;
       }
       if (decoded.type === "request") {
+        // The page polls GETs every 1.5 s; log the writes, not the polls.
+        if (decoded.method !== "GET") console.log(`[review-relay pane] request ${decoded.method} ${decoded.path}`);
         void request({ workspaceId, kind, method: decoded.method as "GET", path: decoded.path, ...(decoded.body === undefined ? {} : { body: decoded.body }) })
           .then((answer) => {
             const response: HostMessage = { v: 1, type: "response", id: decoded.id, status: answer.status, body: answer.body };
             for (const piece of shard(response)) frameRef.current?.postMessage(piece);
           })
           .catch((error: unknown) => {
-            const failure: HostMessage = { v: 1, type: "error", id: decoded.id, message: error instanceof Error ? error.message : String(error) };
+            const message = error instanceof Error ? error.message : String(error);
+            console.error(`[review-relay pane] request ${decoded.method} ${decoded.path} failed: ${message}`);
+            const failure: HostMessage = { v: 1, type: "error", id: decoded.id, message };
             for (const piece of shard(failure)) frameRef.current?.postMessage(piece);
           });
       }
@@ -121,10 +181,15 @@ export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigatio
 
   const onError = useCallback(
     (event: ui.HtmlFrameErrorEvent) => {
+      console.error(`[review-relay pane] frame ${event.type}: ${event.message}`);
       pushError(`${event.type}: ${event.message}`);
     },
     [pushError],
   );
+
+  const onLoad = useCallback(() => {
+    console.log("[review-relay pane] frame loaded");
+  }, []);
 
   const colors = theme.colors;
   const size = theme.fontSize?.base ?? 14;
@@ -154,7 +219,7 @@ export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigatio
     );
   }
 
-  if (query.isPending) {
+  if (pageState.status === "loading") {
     return (
       <View style={styles.root}>
         <ui.Loading />
@@ -162,12 +227,14 @@ export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigatio
     );
   }
 
-  if (query.isError || !query.data?.ok || !query.data.html) {
-    const reason = query.error instanceof Error ? query.error.message : query.data?.error ?? "unknown error";
+  if (pageState.status === "error") {
     return (
       <View style={styles.root}>
         <View style={styles.bar}>
-          <Text style={styles.error}>The review viewer could not start: {reason}</Text>
+          <Text style={styles.error}>The review viewer could not start: {pageState.error}</Text>
+          <Text style={styles.clipboard}>
+            workspace {workspaceId}, kind {kind}, {pageState.ms} ms
+          </Text>
         </View>
       </View>
     );
@@ -192,11 +259,11 @@ export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigatio
       <ui.HtmlFrame
         ref={frameRef}
         fill
-        html={query.data.html}
+        html={pageState.html}
         onMessage={onMessage}
         onError={onError}
+        onLoad={onLoad}
       />
     </View>
   );
 }
-
