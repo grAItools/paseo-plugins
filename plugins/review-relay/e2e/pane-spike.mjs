@@ -75,6 +75,18 @@ async function outsideComment(body, line) {
     });
     let out = "";
     let err = "";
+    let settled = false;
+    const finish = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.kill("SIGTERM");
+      if (error) reject(error);
+      else resolve();
+    };
+    const timer = setTimeout(() => {
+      finish(new Error(`attach gave no answer in 10 s (stdout ${JSON.stringify(out.slice(0, 200))}, stderr ${JSON.stringify(err.slice(-200))})`));
+    }, 10_000);
     child.stdout.on("data", (chunk) => {
       out += chunk.toString();
       // The answer to our request ends the exchange; `attached` may still be coming.
@@ -84,9 +96,8 @@ async function outsideComment(body, line) {
           try {
             const message = JSON.parse(text);
             if (message.type === "response" && message.id === 1) {
-              child.kill("SIGTERM");
-              if (message.status === 201) resolve();
-              else reject(new Error(`attach POST /v1/comments: ${message.status}`));
+              if (message.status === 201) finish();
+              else finish(new Error(`attach POST /v1/comments: ${message.status}`));
               return;
             }
           } catch {}
@@ -96,10 +107,10 @@ async function outsideComment(body, line) {
     child.stderr.on("data", (chunk) => {
       err += chunk.toString();
     });
-    child.once("error", reject);
+    child.once("error", (error) => finish(error));
     child.once("exit", (code) => {
-      if (out.includes(`"id":1`)) return; // answered already
-      reject(new Error(`attach exited (${code}) after ${JSON.stringify(out.slice(0, 200))}: ${err.slice(-200)}`));
+      if (settled) return;
+      finish(new Error(`attach exited (${code}) after ${JSON.stringify(out.slice(0, 200))}: ${err.slice(-200)}`));
     });
     child.stdin.write(`${JSON.stringify({ id: 1, method: "POST", path: "/v1/comments", body: { path: "committed.ts", line, body, source: "human" } })}\n`);
   });
