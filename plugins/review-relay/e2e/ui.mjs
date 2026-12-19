@@ -173,7 +173,10 @@ async function main() {
     return text.includes("Binary lookup") && /Uses review-relay \d+\.\d+\.\d+/.test(text) ? text : null;
   }, 30_000, 500).catch(() => null);
   await browser.screenshot(path.join(shots, "settings.png"));
-  const section = lookup ? lookup.slice(lookup.indexOf("Binary lookup"), lookup.indexOf("Binary lookup") + 600) : "";
+  // From the section's title to its last row, whatever the length of the paths in between.
+  const start = lookup ? lookup.indexOf("Binary lookup") : -1;
+  const end = lookup ? lookup.indexOf("Check again", start) : -1;
+  const section = start >= 0 && end > start ? lookup.slice(start, end) : "";
   check("8 the settings show the binary lookup, with the configured binary in use",
     section.includes("1. Binary path setting (in use)") && section.includes(REVIEW_RELAY_BINARY) &&
       section.includes("4. The daemon's PATH"),
