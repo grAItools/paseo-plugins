@@ -119,7 +119,11 @@ async function bridgeComments() {
 /** Finds and presses the app's tab launcher ("+"), then the Review entry. Records whether listed. */
 async function openPanelThroughLauncher() {
   const plus = await until("the + launcher", () => browser.find("^\\+$"), 5_000, 300).catch(() => null);
-  if (!plus) return { listed: false, opened: false, how: "no + button found" };
+  if (!plus) {
+    // The "+" is an icon; list the labelled controls so the next run can target it.
+    const labels = await browser.evaluate(`JSON.stringify([...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label")).filter(Boolean).slice(0, 60))`);
+    return { listed: false, opened: false, how: `no + text button; aria-labels: ${labels}` };
+  }
   await browser.click("^\\+$");
   const entry = await until("the Review panel entry", () => browser.find("^Review$"), 5_000, 200).catch(() => null);
   if (!entry) {
