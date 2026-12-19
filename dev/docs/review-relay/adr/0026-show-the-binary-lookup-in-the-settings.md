@@ -16,7 +16,8 @@ order. For each place it gives what it covers, its state (`found`, `too-old`, `f
 binary's path and version; it also names the place the plugin uses. The settings screen shows it under "Binary
 lookup" in two rows: the answer (the binary in use and whether a download is needed, with "Check again"), and "Where the
 plugin looks", folded behind "Show" into one line per place. The list opens by itself when a place holds a binary that
-is too old or does not run. The screen refetches the report after the binary path is saved and after a download.
+is too old or does not run. The screen refetches the report on "Check again", after the binary path is saved and after
+a download.
 
 `findBinary` and the report (`inspectBinaryLocations`) are built on the same list of places in `server/binary.ts`, and
 a test checks that the binary the report marks as used is the one `findBinary` returns. The handler reads the stored

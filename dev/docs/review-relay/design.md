@@ -238,7 +238,8 @@ connected to when the call began. `commentId` must be a UUID. Writes are not ret
   until the plugin stops, and a screen hands its URL to `navigation.openBrowser` (desktop app only). The planned pane is
   in [roadmap.md](roadmap.md#050-viewer-pane).
 - **Settings screen:** `binaryPath`; "Binary lookup", which answers with the binary the plugin uses and whether a
-  download is needed, and lists behind "Show" the places the lookup tries and what each holds; and the download button.
+  download is needed, and lists behind "Show" the places the lookup tries and what each holds (text in
+  `client/lookup-labels.ts`); and the download button.
 
 ## RPCs
 

@@ -9,15 +9,13 @@ import {
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import {
-  type BinaryLocation,
-  type BinaryLocations,
   binaryLocationsRpc,
-  type BinarySourceId,
   installRpc,
   pinnedReleaseRpc,
   type Settings,
   settingsDefinition,
 } from "../shared/contracts.ts";
+import { hasProblem, locationLines, lookupSummary } from "./lookup-labels.ts";
 
 /** The query the lookup section reads; saving the path and a download refetch it. */
 const LOCATIONS_KEY = ["review-relay", "binary-locations"] as const;
@@ -66,76 +64,6 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
   );
 }
 
-/** Each place the lookup tries, as a sentence names it. */
-const SOURCE_NAMES: Record<BinarySourceId, string> = {
-  setting: "the binary path setting",
-  extension: "the Review Relay extension in paseo-vscode",
-  download: "the plugin's downloads",
-  path: "the daemon's PATH",
-};
-
-const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-
-/** One place the lookup tries, in a few words: what is there. */
-function describeLocation(location: BinaryLocation): string {
-  const at = location.path ?? location.where;
-  switch (location.state) {
-    case "found":
-      return `${location.version ?? "a binary"} at ${at}`;
-    case "too-old":
-      return `${location.version ?? "a binary"} at ${at}, too old`;
-    case "failed":
-      return `${at} does not run (${location.detail ?? "unknown error"})`;
-    case "unset":
-      return "not set";
-    case "missing":
-      switch (location.source) {
-        case "path":
-          return location.detail ?? "not on PATH";
-        case "download":
-          return `nothing downloaded (${location.where})`;
-        case "extension":
-          return location.detail ? `${location.detail} (${location.where})` : `nothing at ${location.where}`;
-        case "setting":
-          return `nothing at ${location.where}`;
-      }
-  }
-}
-
-/** One line per place, in lookup order, the one in use marked. */
-function locationLines(report: BinaryLocations): string {
-  return report.locations
-    .map((location, index) => {
-      const inUse = location.source === report.used ? " (in use)" : "";
-      return `${index + 1}. ${capitalized(SOURCE_NAMES[location.source])}: ${describeLocation(location)}${inUse}`;
-    })
-    .join("\n");
-}
-
-/** The answer to "do I need to download?": the binary the lookup uses, or why there is none. */
-function summary(report: BinaryLocations): { label: string; hint?: string; error?: string } {
-  const used = report.locations.find((location) => location.source === report.used);
-  if (used) {
-    const advice =
-      used.source === "path"
-        ? "A download would be used instead, since the plugin's downloads come before PATH."
-        : "No download is needed.";
-    return {
-      label: `Uses review-relay ${used.version ?? ""}`.trim(),
-      hint: `${used.path ?? used.where}, from ${SOURCE_NAMES[used.source]}. ${advice}`,
-    };
-  }
-  if (report.error) {
-    const old = report.locations.find((location) => location.state === "too-old");
-    const fix = old?.source === "path" ? " Downloading fixes this, since the plugin's downloads come before PATH." : "";
-    return { label: "The first binary found is too old", error: `${report.error}${fix}` };
-  }
-  return {
-    label: "No review-relay found",
-    hint: "None of the places the plugin looks has a binary that runs. Download it below, or set the binary path.",
-  };
-}
-
 /**
  * The binary the lookup uses, and on request where it looks and what each place holds, so the user
  * can tell whether a download is needed. The daemon runs the lookup; the paths are on its machine.
@@ -145,17 +73,18 @@ function LookupSection() {
   const readLocations = useRpc(binaryLocationsRpc);
   const report = useQuery({ queryKey: LOCATIONS_KEY, queryFn: () => readLocations({}) });
   const [shown, setShown] = useState<boolean | null>(null);
-  const problem = report.data?.locations.some((l) => l.state === "too-old" || l.state === "failed") ?? false;
-  const open = shown ?? problem;
-  const answer = report.data ? summary(report.data) : null;
+  const open = shown ?? (report.data ? hasProblem(report.data) : false);
+  const answer = report.data
+    ? lookupSummary(report.data)
+    : { label: report.isError ? "The binary in use is unknown" : "Checking the daemon machine..." };
   return (
     <SettingsSection title="Binary lookup">
       <SettingsCard>
         {report.isError ? <SettingsRow label="Lookup failed" error={String(report.error)} /> : null}
         <SettingsAction
-          label={answer?.label ?? "Checking the daemon machine..."}
-          hint={answer?.hint}
-          error={answer?.error}
+          label={answer.label}
+          hint={answer.hint}
+          error={answer.error}
           actionLabel={report.isFetching ? "Checking..." : "Check again"}
           disabled={report.isFetching}
           onPress={() => void report.refetch()}
