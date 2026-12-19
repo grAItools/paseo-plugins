@@ -1,4 +1,4 @@
-Two switches for Claude Code agents, both off until you turn them on in the settings screen. Needs Paseo 0.19.3 or later.
+Two switches for Claude Code agents, both off until you turn them on in the settings screen. Needs Paseo 0.21.6 or later.
 
 The entrypoint label starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=Paseo`, a truthful name for the client, instead of
 the `sdk-cli` that Claude Code reports by default under Paseo. Users report that `sdk-*` sessions use up the 5-hour

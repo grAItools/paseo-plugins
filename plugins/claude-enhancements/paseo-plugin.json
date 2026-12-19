@@ -3,6 +3,6 @@
   "name": "grAItools Claude Enhancements",
   "description": "Labels Claude Code sessions as Paseo, and pauses Claude agents before the usage limit.",
   "requirements": {
-    "paseo": ">=0.19.3"
+    "paseo": ">=0.21.6"
   }
 }

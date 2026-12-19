@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The minimum Paseo version is now 0.21.6 (was 0.19.3), the version the plugin is built and tested against.
+
 ## [0.4.1] - 2026-12-17
 
 ### Changed
