@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The settings show where the plugin looks for `review-relay`, what it finds in each place and which binary it uses, so
+  you can tell whether you need the download.
+
 ### Fixed
 
 - The binary lookup order in the settings hint and the overview matches the actual lookup.

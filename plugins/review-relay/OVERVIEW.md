@@ -6,6 +6,6 @@ A pill above the composer of a connected agent shows how many threads are waitin
 
 Setup: the plugin uses a path set in the settings, the `review-relay` binary of the Review Relay VS Code extension installed by paseo-vscode, the newest version the plugin downloaded, or the `review-relay` on the daemon's PATH. It downloads only when you ask: `/review-relay install` or the button in the plugin's settings fetches the unmodified binary from Review Relay's GitHub releases, checked against SHA-256 hashes pinned in the plugin. Agents need permission to run that binary; an agent that has to ask for each run stops at a permission prompt until you answer it.
 
-Settings: the binary path.
+Settings: the binary path, and the places the plugin looks for the binary, with what it finds in each and which one it uses, so you can tell whether you need the download.
 
 The plugin runs `review-relay attach` for each connected root, on the daemon machine, and talks to the review only through it. It reads the review's comments and stores which threads it has already sent on the agent, in Paseo. It writes to the review only through a connected agent's tools, as that agent. It sends nothing anywhere else. One agent at a time is connected to a review; connecting another moves it. Archived agents and workspaces are never written to. Diffs, the viewer and the "reviewed" marks stay in Review Relay's own front ends.

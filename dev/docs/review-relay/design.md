@@ -72,6 +72,10 @@ Every RPC, hook and agent tool awaits the scan. Hooks are added 2 seconds after 
 It runs `<bin> version`. A binary older than `MIN_VERSION` (0.11.0) is refused with a message naming it; output without
 a version number is accepted. The lookup runs on every connect and send, and before each restart of `attach`.
 
+The settings screen shows the same places, in the same order, and what each holds ([ADR
+0026](adr/0026-show-the-binary-lookup-in-the-settings.md)). `inspectBinaryLocations` walks the list of places that
+`findBinary` uses, and reports, for each, the first binary there that answers `version`, or why there is none.
+
 **Download** (`server/download.ts`, `server/pin.ts`). Only the settings button and `/review-relay install` start it.
 
 1. Download to `bin/.tmp-<random>/`, with a deadline of 5 minutes overall and 120 s per read; a download that fails or
@@ -233,7 +237,8 @@ connected to when the call began. `commentId` must be a UUID. Writes are not ret
 - **Viewer:** `/review-relay view` starts a `review-relay --no-window` viewer, which the server keeps per root and view
   until the plugin stops, and a screen hands its URL to `navigation.openBrowser` (desktop app only). The planned pane is
   in [roadmap.md](roadmap.md#040-viewer-pane).
-- **Settings screen:** `binaryPath`, and the download button.
+- **Settings screen:** `binaryPath`; "Binary lookup", which lists the places the lookup tries, what each holds and
+  which binary the plugin uses, so a download is offered only when needed; and the download button.
 
 ## RPCs
 
@@ -244,6 +249,8 @@ In `shared/contracts.ts`:
 - `review.disconnect`, `review.submit` (returns `sent`), `review.start-review`, all with `{ agentId }`.
 - `review.usage({ agentId, arg })` answers an unknown argument.
 - `review.pinned-release` and `review.install({ agentId? })`.
+- `review.binary.locations` returns `{ locations, used, error? }`: each place the lookup tries, with its `state`,
+  `where`, and the `path` and `version` of what is there.
 - `review.viewer({ agentId, kind })` returns the viewer's URL.
 - `review.status({ agentId })` returns `{ connected, root?, waiting, unsent, overallUnsent, online, binary?, version?,
   tmpdir, mode, held?, failed?, error? }`.

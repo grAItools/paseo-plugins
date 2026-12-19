@@ -77,6 +77,45 @@ export const pinnedReleaseRpc = defineRpc({
   output: PinnedRelease,
 });
 
+/** The places the binary lookup tries, in its order (dev/docs/review-relay/design.md, "The binary"). */
+export const BinarySourceId = z.enum(["setting", "extension", "download", "path"]);
+export type BinarySourceId = z.infer<typeof BinarySourceId>;
+
+/**
+ * One place the lookup tries, as the settings screen shows it. `found`: a binary there runs and
+ * reports `version`; `too-old`: it runs but is older than the plugin supports; `failed`: a file is
+ * there but does not run; `missing`: nothing there; `unset`: the binary path setting is empty.
+ */
+export const BinaryLocation = z.object({
+  source: BinarySourceId,
+  /** The path, folder or `PATH` this place covers, on the daemon machine. */
+  where: z.string(),
+  state: z.enum(["found", "too-old", "failed", "missing", "unset"]),
+  /** The binary found, or the one that failed to run. */
+  path: z.string().optional(),
+  /** The `x.y.z` that `review-relay version` printed, or its whole output when it has none. */
+  version: z.string().optional(),
+  /** Why nothing usable is there. */
+  detail: z.string().optional(),
+});
+export type BinaryLocation = z.infer<typeof BinaryLocation>;
+
+export const BinaryLocations = z.object({
+  locations: z.array(BinaryLocation),
+  /** The place whose binary the plugin uses, or null when the lookup finds none or fails. */
+  used: BinarySourceId.nullable(),
+  /** Set when the lookup fails although a binary runs: the first one that runs is too old. */
+  error: z.string().optional(),
+});
+export type BinaryLocations = z.infer<typeof BinaryLocations>;
+
+/** The settings screen's binary status: runs the lookup on request and reports every place it tries. */
+export const binaryLocationsRpc = defineRpc({
+  name: "review.binary.locations",
+  input: z.object({}),
+  output: BinaryLocations,
+});
+
 /**
  * `/review-relay install` and the settings screen's button: downloads the pinned release. The
  * download happens only on this explicit request, never on its own. `agentId` is set by the

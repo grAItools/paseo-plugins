@@ -3,6 +3,7 @@ import { execCommand } from "@getpaseo/plugin/server";
 import { access, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import type { BinaryLocation, BinaryLocations, BinarySourceId } from "../shared/contracts.ts";
 import type { BinaryLookup } from "./types.ts";
 
 export interface FindBinaryOptions {
@@ -138,70 +139,120 @@ export async function downloadedCandidates(
     .map((name) => path.join(binDir, name, exe));
 }
 
+/** One place the lookup looks, in lookup order, with the candidates it holds right now. */
+interface Source {
+  id: BinarySourceId;
+  /** Names the source in the lookup's failure details and errors. */
+  label: string;
+  /** What the settings screen shows for it: a path, a folder or `PATH`. */
+  where: string;
+  candidates: string[];
+  /** Why the source holds no candidate, when that is not simply "nothing there". */
+  emptyReason?: string;
+}
+
 /**
- * In order: the setting; the newest `statiolake.vscode-review-relay` entry of extensions.json,
- * then `<location>/bin/<goPlatformDir>/review-relay[.exe]`; the newest downloaded version folder
- * at or above MIN_VERSION; `review-relay` on PATH. The first candidate that exists and answers `version` wins, unless it is
- * older than MIN_VERSION: then the lookup fails.
+ * The lookup's sources, in order: the setting; the newest `statiolake.vscode-review-relay` entry of
+ * extensions.json, then `<location>/bin/<goPlatformDir>/review-relay[.exe]`; the downloaded version
+ * folders at or above MIN_VERSION, newest first; `review-relay` in each PATH folder.
  */
-export async function findBinary(options: FindBinaryOptions): Promise<BinaryLookup> {
-  const { settingPath, extensionsJsonPath, downloadBinDir, envPath, platform, arch, runVersion } = options;
+async function lookupSources(options: FindBinaryOptions): Promise<Source[]> {
+  const { settingPath, extensionsJsonPath, downloadBinDir, envPath, platform, arch } = options;
   const exe = platform === "win32" ? ".exe" : "";
-  const failures: string[] = [];
-
-  const tryCandidate = async (candidate: string, source: string): Promise<BinaryLookup | null> => {
-    if (!(await exists(candidate))) {
-      failures.push(`${source}: ${candidate} does not exist`);
-      return null;
-    }
-    let version: string;
-    try {
-      version = await runVersion(candidate);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      failures.push(`${source}: ${candidate} failed to run "version": ${message}`);
-      return null;
-    }
-    // The first binary that runs is the one VS Code also uses, so an old one is an error rather than
-    // a reason to try the next candidate: that would mix versions.
-    const parsed = parseVersion(version);
-    if (parsed !== null && compareVersions(parsed, MIN_VERSION) < 0) {
-      return {
-        ok: false,
-        error: `review-relay ${parsed} at ${candidate} (${source}) is too old: this plugin needs ${MIN_VERSION} or newer, and the lookup stops at the first binary that runs. Update Review Relay, or point the binaryPath setting to a newer binary.`,
-      };
-    }
-    return { ok: true, binary: { path: candidate, version } };
-  };
-
   const configured = settingPath.trim();
-  if (configured.length > 0) {
-    const result = await tryCandidate(configured, "configured setting binaryPath");
-    if (result) return result;
-  }
+  const sources: Source[] = [
+    {
+      id: "setting",
+      label: "configured setting binaryPath",
+      where: configured,
+      candidates: configured.length > 0 ? [configured] : [],
+      emptyReason: configured.length > 0 ? undefined : "not set",
+    },
+  ];
 
   const platformDir = goPlatformDir(platform, arch);
-  if (platformDir !== null) {
-    const dir = await extensionDir(extensionsJsonPath);
-    if (dir !== null) {
-      const candidate = path.join(dir, "bin", platformDir, `review-relay${exe}`);
-      const result = await tryCandidate(candidate, `paseo-vscode extension (${extensionsJsonPath})`);
-      if (result) return result;
+  const dir = platformDir === null ? null : await extensionDir(extensionsJsonPath);
+  const extensionBinary = dir !== null && platformDir !== null ? path.join(dir, "bin", platformDir, `review-relay${exe}`) : null;
+  sources.push({
+    id: "extension",
+    label: `paseo-vscode extension (${extensionsJsonPath})`,
+    where: extensionBinary ?? extensionsJsonPath,
+    candidates: extensionBinary !== null ? [extensionBinary] : [],
+    emptyReason:
+      platformDir === null
+        ? `no Review Relay build for ${platform}-${arch}`
+        : dir === null
+          ? "the Review Relay extension is not installed in paseo-vscode"
+          : undefined,
+  });
+
+  sources.push({
+    id: "download",
+    label: "downloaded by the plugin",
+    where: downloadBinDir,
+    candidates: await downloadedCandidates(downloadBinDir, platform),
+    emptyReason: "nothing downloaded",
+  });
+
+  const pathDirs = (envPath ?? "").split(path.delimiter).filter((entry) => entry.length > 0);
+  sources.push({
+    id: "path",
+    label: "PATH",
+    where: "PATH",
+    candidates: pathDirs.map((entry) => path.join(entry, `review-relay${exe}`)),
+    emptyReason: pathDirs.length === 0 ? "PATH is empty" : `not in any of the ${pathDirs.length} PATH folders`,
+  });
+  return sources;
+}
+
+type CandidateOutcome =
+  | { kind: "missing" }
+  | { kind: "failed"; message: string }
+  | { kind: "ran"; version: string; tooOld: string | null };
+
+async function checkCandidate(candidate: string, runVersion: FindBinaryOptions["runVersion"]): Promise<CandidateOutcome> {
+  if (!(await exists(candidate))) return { kind: "missing" };
+  let version: string;
+  try {
+    version = await runVersion(candidate);
+  } catch (error) {
+    return { kind: "failed", message: error instanceof Error ? error.message : String(error) };
+  }
+  const parsed = parseVersion(version);
+  return { kind: "ran", version, tooOld: parsed !== null && compareVersions(parsed, MIN_VERSION) < 0 ? parsed : null };
+}
+
+function tooOldError(parsed: string, candidate: string, label: string): string {
+  return `review-relay ${parsed} at ${candidate} (${label}) is too old: this plugin needs ${MIN_VERSION} or newer, and the lookup stops at the first binary that runs. Update Review Relay, or point the binaryPath setting to a newer binary.`;
+}
+
+/**
+ * Tries the sources of `lookupSources` in order. The first candidate that exists and answers
+ * `version` wins, unless it is older than MIN_VERSION: then the lookup fails.
+ */
+export async function findBinary(options: FindBinaryOptions): Promise<BinaryLookup> {
+  const { settingPath, extensionsJsonPath, downloadBinDir, envPath, runVersion } = options;
+  const failures: string[] = [];
+
+  for (const source of await lookupSources(options)) {
+    for (const candidate of source.candidates) {
+      const outcome = await checkCandidate(candidate, runVersion);
+      if (outcome.kind === "missing") {
+        failures.push(`${source.label}: ${candidate} does not exist`);
+        continue;
+      }
+      if (outcome.kind === "failed") {
+        failures.push(`${source.label}: ${candidate} failed to run "version": ${outcome.message}`);
+        continue;
+      }
+      // The first binary that runs is the one VS Code also uses, so an old one is an error rather than
+      // a reason to try the next candidate: that would mix versions.
+      if (outcome.tooOld !== null) return { ok: false, error: tooOldError(outcome.tooOld, candidate, source.label) };
+      return { ok: true, binary: { path: candidate, version: outcome.version } };
     }
   }
 
-  for (const candidate of await downloadedCandidates(downloadBinDir, platform)) {
-    const result = await tryCandidate(candidate, "downloaded by the plugin");
-    if (result) return result;
-  }
-
-  const pathDirs = (envPath ?? "").split(path.delimiter).filter((dir) => dir.length > 0);
-  for (const dir of pathDirs) {
-    const candidate = path.join(dir, `review-relay${exe}`);
-    const result = await tryCandidate(candidate, "PATH");
-    if (result) return result;
-  }
-
+  const configured = settingPath.trim();
   const looked: string[] = [];
   if (configured.length > 0) looked.push(`the configured binaryPath setting (${configured})`);
   looked.push(`the paseo-vscode extension (${extensionsJsonPath})`);
@@ -216,6 +267,55 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
     error += ` Details: ${failures.join("; ")}.`;
   }
   return { ok: false, error };
+}
+
+/**
+ * What the settings screen shows: every source of the lookup, in order, each with the first
+ * candidate in it that runs (or why none does), and the binary the lookup uses. In each source it
+ * runs `version` on the candidates in order and stops at the first that answers, as the lookup does.
+ */
+export async function inspectBinaryLocations(options: FindBinaryOptions): Promise<BinaryLocations> {
+  const locations: BinaryLocation[] = [];
+  let used: BinarySourceId | null = null;
+  let error: string | undefined;
+
+  for (const source of await lookupSources(options)) {
+    let location: BinaryLocation | null = null;
+    let failed: { path: string; message: string } | null = null;
+    for (const candidate of source.candidates) {
+      const outcome = await checkCandidate(candidate, options.runVersion);
+      if (outcome.kind === "missing") continue;
+      if (outcome.kind === "failed") {
+        failed ??= { path: candidate, message: outcome.message };
+        continue;
+      }
+      location = {
+        source: source.id,
+        where: source.where,
+        state: outcome.tooOld !== null ? "too-old" : "found",
+        path: candidate,
+        version: parseVersion(outcome.version) ?? outcome.version,
+      };
+      if (used === null && error === undefined) {
+        if (outcome.tooOld !== null) error = tooOldError(outcome.tooOld, candidate, source.label);
+        else used = source.id;
+      }
+      break;
+    }
+    if (location === null && failed !== null) {
+      location = { source: source.id, where: source.where, state: "failed", path: failed.path, detail: failed.message };
+    }
+    if (location === null) {
+      location = {
+        source: source.id,
+        where: source.where,
+        state: source.id === "setting" && source.candidates.length === 0 ? "unset" : "missing",
+        detail: source.emptyReason,
+      };
+    }
+    locations.push(location);
+  }
+  return { locations, used, ...(error === undefined ? {} : { error }) };
 }
 
 /** Runs `<path> version` with execCommand and returns trimmed stdout. */

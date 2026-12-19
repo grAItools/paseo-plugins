@@ -236,6 +236,11 @@ async function downloadChecks() {
       releases.requests > before && entries().length === 0,
     `${bad.error ?? JSON.stringify(bad)}; bin folder: [${entries().join(", ")}]`);
 
+  const downloadPlace = async () => (await rpc("review.binary.locations", {})).locations.find((l) => l.source === "download");
+  const empty = await downloadPlace();
+  check("0 binary lookup: the downloads place is empty before the download",
+    empty?.state === "missing" && empty?.where === binDir, JSON.stringify(empty));
+
   releases.body = real;
   const good = await rpc("review.install", {});
   const expectedPath = path.join(binDir, PIN_VERSION, "review-relay");
@@ -249,6 +254,9 @@ async function downloadChecks() {
     good.ok === true && good.version === PIN_VERSION && good.path === expectedPath && reported.includes(PIN_VERSION) &&
       entries().join(",") === PIN_VERSION,
     `${JSON.stringify(good)}; ${reported}; bin folder: [${entries().join(", ")}]`);
+  const filled = await downloadPlace();
+  check("0 binary lookup: the downloads place shows the installed release",
+    filled?.state === "found" && filled?.path === expectedPath && filled?.version === PIN_VERSION, JSON.stringify(filled));
   releases.body = null;
 }
 
