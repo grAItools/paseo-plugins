@@ -27,13 +27,13 @@ function ustarEntry(name: string, data: Buffer, format: "posix" | "gnu" = "posix
   header.write("0000000\0", 116, 8, "utf8"); // gid
   header.write(data.length.toString(8).padStart(11, "0") + "\0", 124, 12, "utf8"); // size
   header.write("00000000000\0", 136, 12, "utf8"); // mtime
-  const checksum = Buffer.alloc(8).fill(" ");
   if (format === "gnu") {
     header.write("ustar  \0", 257, 8, "latin1");
   } else {
     header.write("ustar\0", 257, 6, "utf8");
     header.write("00", 263, 2, "utf8");
   }
+  header.fill(" ", 148, 156); // the checksum field counts as spaces while it is summed
   let sum = 0;
   for (const byte of header.subarray(0, 512)) sum += byte;
   header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "utf8");
