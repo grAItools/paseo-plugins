@@ -2,7 +2,7 @@
 // serves gzip'd ustar archives built in-test; the "binary" is a shell script printing a version.
 // Never touches the real ~/.paseo: every home is a mkdtemp folder.
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -15,8 +15,11 @@ import { gzipSync } from "node:zlib";
 import { installPinned, type InstallDeps } from "./download.ts";
 import { PIN } from "./pin.ts";
 
-/** One tar entry, ustar format, mode 0755: what the release archives hold. */
-function ustarEntry(name: string, data: Buffer): Buffer {
+/**
+ * One tar entry, mode 0755: what the release archives hold. `posix` writes the POSIX magic
+ * "ustar\0" "00"; `gnu` writes GNU tar's "ustar  \0", the format of the real releases.
+ */
+function ustarEntry(name: string, data: Buffer, format: "posix" | "gnu" = "posix"): Buffer {
   const header = Buffer.alloc(512);
   header.write(name, 0, 100, "utf8");
   header.write("0000755\0", 100, 8, "utf8"); // mode
@@ -25,8 +28,12 @@ function ustarEntry(name: string, data: Buffer): Buffer {
   header.write(data.length.toString(8).padStart(11, "0") + "\0", 124, 12, "utf8"); // size
   header.write("00000000000\0", 136, 12, "utf8"); // mtime
   const checksum = Buffer.alloc(8).fill(" ");
-  header.write("ustar\0", 257, 6, "utf8");
-  header.write("00", 263, 2, "utf8");
+  if (format === "gnu") {
+    header.write("ustar  \0", 257, 8, "latin1");
+  } else {
+    header.write("ustar\0", 257, 6, "utf8");
+    header.write("00", 263, 2, "utf8");
+  }
   let sum = 0;
   for (const byte of header.subarray(0, 512)) sum += byte;
   header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "utf8");
@@ -188,21 +195,18 @@ test("a checksum mismatch fails and leaves nothing installed", async () => {
 });
 
 test("a GNU tar archive, the format of the real releases, installs", async () => {
-  // Review Relay's release archives carry the GNU magic "ustar  \0", not POSIX "ustar\0" "00".
-  const work = await mkdtemp(path.join(tmpdir(), "review-relay-gnutar-"));
-  try {
-    await writeFile(path.join(work, "review-relay"), fakeBinary(PIN.version), { mode: 0o755 });
-    const tar = execFileSync("tar", ["--format=gnu", "-cf", "-", "-C", work, "review-relay"]);
-    assert.equal(tar.subarray(257, 265).toString("latin1"), "ustar  \0", "the archive really is GNU format");
-    await withTempHome(async (home) => {
-      await withRelease(gzipSync(tar), async (served) => {
-        const installed = await installPinned(deps(home, served.url));
-        assert.equal(installed.path, path.join(binDir(home), PIN.version, "review-relay"));
-      });
+  // Review Relay's release archives carry the GNU magic "ustar  \0", not POSIX "ustar\0" "00". The
+  // header is built here rather than by tar, whose GNU-format flag differs between GNU tar and macOS's
+  // bsdtar. The real archives are installed by the opt-in watcher.integration.test.ts, which CI runs
+  // on Linux and macOS.
+  const tar = Buffer.concat([ustarEntry("review-relay", fakeBinary(PIN.version), "gnu"), Buffer.alloc(1024)]);
+  assert.equal(tar.subarray(257, 265).toString("latin1"), "ustar  \0", "the archive really is GNU format");
+  await withTempHome(async (home) => {
+    await withRelease(gzipSync(tar), async (served) => {
+      const installed = await installPinned(deps(home, served.url));
+      assert.equal(installed.path, path.join(binDir(home), PIN.version, "review-relay"));
     });
-  } finally {
-    await rm(work, { recursive: true, force: true });
-  }
+  });
 });
 
 test("a wrong entry name is refused", async () => {

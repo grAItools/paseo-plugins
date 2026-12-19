@@ -21,9 +21,10 @@ also checked F1–F9 on its own.
     and the CLI.
 - **F1b. Where reviews are stored.** Comments and the overall comment persist in
   `os.UserConfigDir()/review-relay/workspaces/<first 16 hex chars of sha256(root)>/state.json`, that is
-  `$XDG_CONFIG_HOME` or `~/.config` on Linux (core `internal/host/host.go:28-32`). Only the session descriptors live
-  under `$TMPDIR/review-relay/sessions/`. A test that must not touch real reviews sets both `TMPDIR` and
-  `XDG_CONFIG_HOME` to temporary folders, and runs every CLI command with `--workspace` on its own temporary root.
+  `$XDG_CONFIG_HOME` or `~/.config` on Linux (core `internal/host/host.go:28-32`), and `$HOME/Library/Application
+  Support` on macOS, where Go ignores `XDG_CONFIG_HOME`. Only the session descriptors live under
+  `$TMPDIR/review-relay/sessions/`. A test that must not touch real reviews sets `TMPDIR` and `XDG_CONFIG_HOME`, and
+  on macOS `HOME`, to temporary folders, and runs every CLI command with `--workspace` on its own temporary root.
 - **F2. The `attach` protocol.** `review-relay attach [--workspace PATH]` speaks JSON lines.
   - **`attached`:** carries `endpoint`, `root`, `owner` and `session`. After a handover it prints `attached` again,
     followed by a `state` event.
