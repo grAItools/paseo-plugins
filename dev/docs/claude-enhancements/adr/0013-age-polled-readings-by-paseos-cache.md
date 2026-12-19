@@ -37,4 +37,7 @@ list, which the plugin API does not offer, in SDK 0.21.6 or 0.22.1.
 - The stale warning comes ten minutes later than before for a source that stopped answering.
 - A reading served during a 429's 30-minute grace still looks fresh, so it can be up to 30 minutes older than it looks.
   The guard cannot tell until the plugin API offers the newer report list. Pushes during turns are not affected.
+- The date is an upper bound on the reading's age. When another usage source's last fetch is older than 15 minutes,
+  such as a manual source or one backing off, every polled Claude reading is dated 15 minutes back, even right after a
+  refetch. The guard then reserves up to `r × 15 min` more than needed and pauses earlier, never later.
 - Pushed readings are dated exactly, as before.

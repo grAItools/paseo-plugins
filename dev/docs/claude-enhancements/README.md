@@ -22,4 +22,4 @@ changelog](../../../plugins/claude-enhancements/CHANGELOG.md).
 | [0010](adr/0010-keep-the-first-paseo-client.md) | Keep the first Paseo client the plugin is handed | Accepted |
 | [0011](adr/0011-count-and-stop-background-subagents.md) | Count background subagents as work, and ask their parents to stop them | Accepted |
 | [0012](adr/0012-reserve-a-compaction-per-agent.md) | Reserve one compaction per running agent before a long pause | Accepted |
-| [0013](adr/0013-age-polled-readings-by-paseos-cache.md) | Age polled readings by Paseo's 15-minute usage cache | Accepted |
+| [0013](adr/0013-age-polled-readings-by-paseos-cache.md) | Age polled readings by the 15-minute cache | Accepted |

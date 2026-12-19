@@ -60,7 +60,8 @@ the comment in `providers/claude/agent.js`.
   while agents run the guard costs at most one usage request every 15 minutes, and the call also refreshes the other
   automatic usage sources.
 - `listUsage` is Paseo's legacy list: it gives no fetch time per source, only the oldest of all sources. The guard dates
-  a polled reading by that oldest time, but never earlier than 15 minutes ago, the most the cache can hold. Between
+  a polled reading by that oldest time, but never earlier than 15 minutes ago, the most the cache can hold; when
+  another source's fetch is older, a fresh Claude reading looks 15 minutes old, so the guard pauses early. Between
   polls it ages up to five more minutes, so a reading counts as stale, and the guard warns instead of acting, only past
   25 minutes.
 - A poll that fails or has no Claude report keeps the last reading, which then ages into that warning. A 429 does not
