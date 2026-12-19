@@ -209,6 +209,7 @@ export class ViewerPane {
     if (!binaryPath) throw new Error("no review-relay binary found");
     const url = await this.viewers.open(root, binaryPath, kind);
     if (!allowedRequest(method, path)) throw new Error(`the viewer pane refuses ${method} ${path}`);
+    this.deps.log?.(`pane request: ${method} ${path}`);
     const response = await this.fetcher(`${url.replace(/\/$/, "")}${path}`, {
       method,
       ...(body === undefined

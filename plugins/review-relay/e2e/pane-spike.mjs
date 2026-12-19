@@ -1,0 +1,339 @@
+#!/usr/bin/env node
+// SPIKE harness for the review-relay viewer pane (ADR 0019): the pane in the real Paseo web app,
+// driven in headless Firefox the way ui.mjs drives it. Run by hand, never in CI:
+//   nice node plugins/review-relay/e2e/pane-spike.mjs
+// Needs what ui.mjs needs (the Paseo desktop app for its CLI, ~/.local/bin/review-relay, a Claude
+// login) plus Firefox. Leaves screenshots in the folder REVIEW_RELAY_UI_SHOTS names, else the test
+// folder's `pane/`.
+//
+// Checks (each prints PASS/FAIL with evidence, screenshots along the way):
+//   0  the "+" launcher lists the review panel (informational; the fallback is the slash command)
+//   a  the frame renders the file list and a highlighted diff
+//   b  a comment typed in the pane reaches the review with source: "human"
+//   c  a comment added outside the pane shows up in the pane through events
+//   d  keyboard: the viewer's navigation keys work inside the frame
+//   e  scrolling inside the frame works (a real wheel action)
+//   f  a 20,000-line file's view loads through the bridge (size and time)
+//   g  bridge RPCs over 60 s idle (polling load), counted in the plugin's log
+import { closeSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { Browser } from "./browser.mjs";
+import { PLUGIN_DIR, REVIEW_RELAY_BINARY, TestEnv, sleep, until } from "./lib.mjs";
+
+const MODEL = { provider: "claude", model: "claude-haiku-5-5", modeId: "bypassPermissions" };
+const IDLE_SECONDS = 60;
+
+const results = [];
+function check(step, condition, evidence) {
+  const ok = Boolean(condition);
+  results.push({ step, ok });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${step}${evidence ? `: ${evidence}` : ""}`);
+  return ok;
+}
+
+// One run at a time, shared with run.mjs and ui.mjs: all start agents and reviews.
+const lock = path.join(tmpdir(), "rr-e2e.lock");
+let lockFd;
+try {
+  lockFd = openSync(lock, "wx");
+} catch {
+  console.error(`another run holds ${lock}; remove it if no run is active`);
+  process.exit(3);
+}
+
+let env;
+let c;
+let browser;
+let shots;
+let repo;
+let workspaceId;
+const rpc = (method, input) => c.invokePluginRpc("review-relay", method, input);
+
+/** The plugin's own stdout, as `paseo plugin logs` reads it: every "pane request:" line lands there. */
+function pluginLog() {
+  try {
+    return env.run(["plugin", "logs", "review-relay"], 15_000);
+  } catch {
+    return "";
+  }
+}
+
+const paneRequestCount = () => (pluginLog().match(/pane request:/g) ?? []).length;
+
+/** Adds a comment straight through the review server, as an editor outside the pane would. */
+async function outsideComment(root, body, line) {
+  const found = env.reviewEndpoint().find((d) => d.root === root);
+  if (!found) throw new Error(`no review server descriptor for ${root}`);
+  const res = await fetch(`${found.endpoint.replace(/\/$/, "")}/v1/comments`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ path: "committed.ts", line, body, source: "human" }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (res.status !== 201) throw new Error(`POST /v1/comments: ${res.status}`);
+}
+
+/** Reads the review's comments through the plugin's own bridge, the way the pane does. */
+async function bridgeComments() {
+  const answer = await rpc("review.viewer.request", {
+    workspaceId,
+    kind: "branch",
+    method: "GET",
+    path: "/v1/comments",
+  });
+  return answer.body?.comments ?? [];
+}
+
+/** Finds and presses the app's tab launcher ("+"), then the Review entry. Records whether listed. */
+async function openPanelThroughLauncher() {
+  const plus = await until("the + launcher", () => browser.find("^\\+$"), 5_000, 300).catch(() => null);
+  if (!plus) return { listed: false, opened: false, how: "no + button found" };
+  await browser.click("^\\+$");
+  const entry = await until("the Review panel entry", () => browser.find("^Review$"), 5_000, 200).catch(() => null);
+  if (!entry) {
+    await browser.press("Escape");
+    return { listed: false, opened: false, how: "the + popover lists no Review entry" };
+  }
+  await browser.click("^Review$");
+  return { listed: true, opened: true, how: "opened from the + launcher" };
+}
+
+/** Fallback: type /review-relay view in the agent tab's composer; its onSubmit opens the panel. */
+async function openPanelThroughCommand() {
+  // Focus the composer by pressing it: any element with a textarea in the agent tab.
+  const box = await browser.evaluate(`(() => {
+    const box = document.querySelector("textarea");
+    if (!box) return null;
+    const r = box.getBoundingClientRect();
+    return JSON.stringify({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
+  })()`);
+  if (!box) throw new Error("no composer textarea in the agent tab");
+  const { x, y } = JSON.parse(box);
+  await browser.clickAt(x, y);
+  await browser.type("/review-relay view");
+  await sleep(300);
+  await browser.press("Enter");
+}
+
+async function main() {
+  env = new TestEnv();
+  shots = process.env.REVIEW_RELAY_UI_SHOTS || path.join(env.T, "pane");
+  mkdirSync(shots, { recursive: true });
+  repo = env.repo("repo");
+  // A committed change and an uncommitted change on a branch, so --branch shows both.
+  const git = (...args) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
+  git("checkout", "-qb", "feature");
+  // A .ts file, so the first rendered diff carries Highlight.js spans: the check covers highlighting.
+  writeFileSync(path.join(repo, "committed.ts"), "export const one = 1;\nexport const two = 2;\n");
+  git("add", "committed.ts");
+  git("-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "commit", "-qm", "committed change");
+  writeFileSync(path.join(repo, "uncommitted.txt"), "uncommitted line\n");
+  writeFileSync(path.join(repo, "plain.ts"), "export const one = 1;\nexport const two = 2;\n");
+  // Tall enough to overflow #content, for the scroll check.
+  writeFileSync(path.join(repo, "tall.txt"), `${Array.from({ length: 600 }, (_, i) => `tall line ${i + 1}`).join("\n")}\n`);
+
+  writeFileSync(path.join(env.home, "config.json"), JSON.stringify({ version: 1, features: { webUi: { enabled: true } } }));
+  await env.startDaemon();
+  c = await env.client();
+  env.run(["plugin", "install", PLUGIN_DIR, "--json"], 180_000);
+  const read = await until("plugin settings", async () => {
+    try {
+      return await rpc("settings.review-relay.read", {});
+    } catch {
+      return null;
+    }
+  }, 60_000, 1000);
+  const written = await rpc("settings.review-relay.write", { revision: read.revision, values: { ...read.values, binaryPath: REVIEW_RELAY_BINARY } });
+  if (written.status !== "saved") throw new Error(`settings write: ${JSON.stringify(written)}`);
+
+  const created = await c.createAgent({ ...MODEL, cwd: repo, env: env.agentEnv, title: "pane spike", initialPrompt: 'Reply "ready". Keep every reply to one line.' });
+  const agent = created.id;
+  await until("agent idle", async () => (await c.fetchAgent(agent))?.agent?.status === "idle", 240_000, 2000);
+  const { serverId } = JSON.parse(env.run(["daemon", "status", "--json"], 15_000));
+  const snapshot = await c.fetchAgent(agent);
+  workspaceId = snapshot?.agent?.workspaceId ?? snapshot?.agent?.workspace?.id;
+  if (!workspaceId) throw new Error(`no workspaceId on the agent: ${JSON.stringify(snapshot).slice(0, 300)}`);
+
+  browser = await Browser.start(env.T);
+  await browser.navigate(`http://${env.listen}/`);
+  await until("the app connected", async () => String(await browser.evaluate("location.href")).includes(serverId), 60_000, 500);
+  await browser.navigate(`http://${env.listen}/h/${serverId}/agent/${agent}`);
+  const consent = await until("plugin consent", () => browser.find("^Allow$"), 30_000, 500).catch(() => null);
+  if (consent) await browser.click("^Allow$");
+
+  // Open the review panel: prefer the "+" launcher, else the slash command.
+  const launcher = await openPanelThroughLauncher();
+  let panelVisible = launcher.opened;
+  if (!panelVisible) {
+    console.log(`note: the + launcher path failed (${launcher.how}); falling back to /review-relay view`);
+    await openPanelThroughCommand();
+    panelVisible = Boolean(await until("the panel", () => browser.find("^Review$"), 20_000, 500).catch(() => null));
+  }
+  check("0 the + launcher lists the review panel", launcher.listed, launcher.how);
+  if (!check("0 the review panel opens", panelVisible, launcher.opened ? launcher.how : "via /review-relay view")) return;
+  await browser.screenshot(path.join(shots, "panel-open.png"));
+
+  // (a) the frame renders the file list and a highlighted diff. The viewer's DOM lives in the
+  // sandboxed iframe, reached through BiDi's child context (Browser.frameEvaluate).
+  const frameReady = () => browser.frameEvaluate("document.querySelector('#tree') ? document.body.innerText : null");
+  const rendered = await until("the viewer page in the frame", frameReady, 60_000, 1000).catch(() => null);
+  const filesListed = rendered && rendered.includes("committed.ts") && rendered.includes("uncommitted.txt");
+  const diffShown = rendered && rendered.includes("export const one = 1");
+  const syntax = await browser
+    .frameEvaluate("Boolean(document.querySelector('#content .row .text span'))")
+    .catch(() => false);
+  check("a the frame renders the file list and a highlighted diff", Boolean(filesListed && diffShown && syntax),
+    rendered
+      ? `files ${filesListed ? "listed" : "missing"}; the diff ${diffShown ? "shown" : "missing"}; syntax spans ${syntax ? "present" : "absent"}`
+      : "the frame stayed empty");
+  await browser.screenshot(path.join(shots, "frame-rendered.png"));
+
+  // (d) keyboard: the viewer's own keys, sent to the frame's context. "}" moves to the next file;
+  // the crumb in the frame's header names the selected file; Ctrl+E opens the finder.
+  const selectedFile = () => browser.frameEvaluate("document.querySelector('#crumb')?.innerText.trim() || null").catch(() => null);
+  const firstFile = await selectedFile();
+  await browser.press("}", { frame: true });
+  // Wait for a *different* file: the current value is already there, so equality would pass at once.
+  const secondFile = await until("a file switch", async () => {
+    const value = await selectedFile();
+    return value && value !== firstFile ? value : null;
+  }, 10_000, 300).catch(() => null);
+  const moved = Boolean(secondFile);
+  check("d the viewer's navigation keys work (} moves to the next file)", moved,
+    moved ? `${firstFile} -> ${secondFile}` : `stayed on ${firstFile ?? "nothing"}`);
+  await browser.press(["Control", "e"], { frame: true });
+  const finderOpen = await browser
+    .frameEvaluate("(() => { const finder = document.querySelector('#finder'); return Boolean(finder && !finder.hidden); })()")
+    .catch(() => false);
+  check("d the finder opens on Ctrl+E", finderOpen === true, finderOpen ? "finder open" : "no finder");
+  await browser.press("Escape", { frame: true });
+  await browser.screenshot(path.join(shots, "keyboard.png"));
+
+  // (e) scrolling inside the frame: open the tall file first (the fixtures so far are two lines
+  // tall, which cannot overflow), then a real wheel action over #content, then read scrollTop.
+  await browser.press(["Control", "e"], { frame: true });
+  await browser.type("tall.txt", { frame: true });
+  await sleep(300);
+  await browser.press("Enter", { frame: true });
+  await until("the tall file in the frame", async () => {
+    const rows = await browser.frameEvaluate("document.querySelectorAll('#content .row[data-line]').length").catch(() => 0);
+    return rows > 500 ? rows : null;
+  }, 30_000, 500).catch(() => null);
+  const beforeScroll = await browser.frameEvaluate("document.querySelector('#content')?.scrollTop ?? null").catch(() => null);
+  await browser.wheel("#content", 0, 600);
+  await sleep(300);
+  const afterScroll = await browser.frameEvaluate("document.querySelector('#content')?.scrollTop ?? null").catch(() => null);
+  check(
+    "e scrolling inside the frame works",
+    afterScroll !== null && Number(afterScroll) > Number(beforeScroll ?? 0),
+    `wheel 600 over tall.txt: scrollTop ${beforeScroll} -> ${afterScroll}`,
+  );
+  await browser.screenshot(path.join(shots, "scrolled.png"));
+
+  // (b) a comment typed in the pane reaches the review with source "human". The viewer opens its
+  // composer when a line number is clicked (or the "a" key is pressed on a line).
+  const commentBody = `pane comment ${Date.now()}`;
+  const composerThere = () => browser.frameEvaluate("Boolean(document.querySelector('.composer textarea'))").catch(() => false);
+  if (!(await composerThere())) {
+    await browser.press("j", { frame: true });
+    await browser.press("a", { frame: true });
+  }
+  await until("the composer", composerThere, 5_000, 200).catch(() => null);
+  await browser.type(commentBody, { frame: true });
+  await browser.press(["Control", "Enter"], { frame: true });
+  const inReview = await until("the comment in the review", async () => {
+    const comments = await bridgeComments();
+    return comments.some((comment) => comment.body === commentBody) ? comments : null;
+  }, 20_000, 500).catch(() => null);
+  const humanSource = inReview?.find((comment) => comment.body === commentBody)?.source;
+  check("b a comment typed in the pane reaches the review with source human",
+    Boolean(inReview) && humanSource === "human",
+    inReview === null ? "no comment arrived" : `source ${humanSource}`);
+  await browser.screenshot(path.join(shots, "comment-in-pane.png"));
+  const shownInPane = await until("the comment in the pane", async () => (await browser.frameText()).includes(commentBody), 10_000, 500).catch(() => null);
+  check("b the comment shows in the pane's thread list", Boolean(shownInPane), shownInPane ? "listed" : "not listed");
+
+  // (c) a comment added outside the pane shows up through the event subscription, no reload.
+  const outsideBody = `outside comment ${Date.now()}`;
+  await outsideComment(repo, outsideBody, 0);
+  const viaEvents = await until("the outside comment in the pane", async () => (await browser.frameText()).includes(outsideBody), 20_000, 1000).catch(() => null);
+  check("c a comment added outside the pane shows up through events", Boolean(viaEvents),
+    viaEvents ? "shown without a reload" : "never appeared");
+  await browser.screenshot(path.join(shots, "outside-comment.png"));
+
+  // (f) a 20,000-line new file's view loads through the bridge: size and time.
+  writeFileSync(path.join(repo, "big.txt"), `${Array.from({ length: 20_000 }, (_, i) => `line ${i + 1} of the big file`).join("\n")}\n`);
+  const sizeStart = performance.now();
+  const bigView = await until("the big view through the bridge", async () => {
+    const answer = await rpc("review.viewer.request", {
+      workspaceId,
+      kind: "branch",
+      method: "GET",
+      path: `/v1/view?path=${encodeURIComponent("big.txt")}`,
+    });
+    return answer.body?.lines?.length === 20_000 ? answer : null;
+  }, 120_000, 2_000).catch(() => null);
+  const sizeMs = Math.round(performance.now() - sizeStart);
+  const bytes = bigView ? JSON.stringify(bigView.body).length : 0;
+  check("f a 20,000-line view loads through the bridge", Boolean(bigView),
+    bigView ? `${(bytes / 1024 / 1024).toFixed(2)} MB in ${sizeMs} ms` : "no answer");
+  // And the frame can show it: open the file through the viewer's finder. The viewer polls files
+  // every 1.5 s, so wait until big.txt is among them before opening the finder.
+  await until("big.txt listed", async () => (await browser.frameText()).includes("big.txt"), 30_000, 1000).catch(() => null);
+  await browser.press(["Control", "e"], { frame: true });
+  await browser.type("big.txt", { frame: true });
+  await sleep(300);
+  await browser.press("Enter", { frame: true });
+  const bigShown = await until("the big file in the frame", async () => {
+    const rows = await browser.frameEvaluate("document.querySelectorAll('#content .row[data-line]').length").catch(() => 0);
+    return rows > 1000 ? rows : null;
+  }, 120_000, 2_000).catch(() => null);
+  check("f the frame renders the big file", Boolean(bigShown), bigShown ? `${bigShown} rows` : "not rendered");
+  await browser.screenshot(path.join(shots, "big-file.png"));
+
+  // (g) bridge RPCs over 60 s idle: the pane's page polls files and view every 1.5 s; each poll
+  // is an RPC through the daemon. Counted from the plugin's own "pane request:" log lines.
+  const before = paneRequestCount();
+  await sleep(IDLE_SECONDS * 1000);
+  const after = paneRequestCount();
+  const perSecond = (after - before) / IDLE_SECONDS;
+  check("g idle polling stays near the page's own rate (about one request a second)", perSecond <= 1.6,
+    `${after - before} requests in ${IDLE_SECONDS} s (${perSecond.toFixed(2)}/s)`);
+}
+
+// Ctrl+C or a kill would skip `finally`: turn either into a failure, so the cleanup still runs.
+let signal = null;
+const interrupted = new Promise((_resolve, reject) => {
+  for (const name of ["SIGINT", "SIGTERM"]) {
+    process.once(name, () => {
+      signal = name;
+      reject(new Error(`interrupted by ${name}`));
+    });
+  }
+});
+let left = [];
+try {
+  await Promise.race([main(), interrupted]);
+} catch (error) {
+  check("the run itself", false, error?.stack ?? String(error));
+} finally {
+  const failed = results.some((r) => !r.ok);
+  try {
+    if (failed && browser) await browser.screenshot(path.join(shots, "failure.png")).catch(() => undefined);
+    await browser?.close();
+    if (env) left = await env.cleanup({ keep: failed });
+    if (left.length > 0) console.log(`FAIL  cleanup: still running ${left.join(", ")}`);
+    if (failed && env) console.log(`screenshots and logs kept in ${env.T}`);
+  } finally {
+    closeSync(lockFd);
+    try {
+      unlinkSync(lock);
+    } catch {}
+  }
+  const passed = results.filter((r) => r.ok).length;
+  console.log(`\n${passed} passed, ${results.length - passed} failed`);
+  process.exitCode = failed || left.length > 0 ? 1 : 0;
+  if (signal) process.exit(130);
+}

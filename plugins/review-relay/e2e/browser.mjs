@@ -10,6 +10,24 @@ import { sleep, until } from "./lib.mjs";
 // `ws` comes with @getpaseo/client, which the end-to-end test already uses.
 const WebSocket = createRequire(import.meta.url)("ws");
 
+// WebDriver BiDi key actions use the raw key for printable characters and these code points for
+// the rest (the "normalized key value" table in the spec's input actions).
+const KEY_NAMES = {
+  Control: "\uE009",
+  Shift: "\uE008",
+  Alt: "\uE00A",
+  Meta: "\uE03D",
+  Enter: "\uE006",
+  Escape: "\uE00C",
+  Tab: "\uE004",
+  ArrowUp: "\uE013",
+  ArrowDown: "\uE015",
+  ArrowLeft: "\uE012",
+  ArrowRight: "\uE014",
+  Backspace: "\uE003",
+  Delete: "\uE017",
+};
+
 async function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -113,6 +131,125 @@ export class Browser {
       return JSON.stringify({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), text: el.innerText.trim(), cut: cut(el) || cut(el.parentElement) });
     })()`);
     return found ? JSON.parse(found) : null;
+  }
+
+  /**
+   * The context of the first child browsing context (the plugin's HtmlFrame iframe), refreshed on
+   * every call so a reloaded frame is followed. Null while the frame is not there. BiDi reaches
+   * into a child context regardless of the iframe's sandbox, which same-realm DOM access cannot.
+   */
+  async frameContext() {
+    const tree = await this.command("browsingContext.getTree", { root: this.context, maxDepth: 1 });
+    const children = tree.contexts[0]?.children ?? [];
+    return children[0]?.context ?? null;
+  }
+
+  /** `evaluate` in the frame's context; throws when no frame is open. */
+  async frameEvaluate(expression) {
+    const context = await this.frameContext();
+    if (!context) throw new Error("no iframe context");
+    const result = await this.command("script.evaluate", { expression, target: { context }, awaitPromise: true });
+    if (result.type === "exception") throw new Error(`frame script: ${result.exceptionDetails?.text}`);
+    return result.result?.value ?? null;
+  }
+
+  /**
+   * Presses one key or a chord. A chord is `[modifier, key]` with modifier "Control", "Shift",
+   * "Alt" or "Meta"; a bare string is one key ("a", "Enter", "Escape", "ArrowDown", ...).
+   * `{ frame: true }` sends the keys to the frame's context instead of the page's.
+   */
+  async press(key, { frame = false } = {}) {
+    const chord = Array.isArray(key) ? key : [key];
+    const keyOf = (name) => KEY_NAMES[name] ?? name;
+    const actions = [];
+    for (let at = 0; at < chord.length; at += 1) {
+      const mapped = keyOf(chord[at]);
+      if (at < chord.length - 1) actions.push({ type: "keyDown", value: mapped });
+      else actions.push({ type: "keyDown", value: mapped }, { type: "keyUp", value: mapped });
+    }
+    // Release the modifiers in reverse, so a chord leaves no key held.
+    for (let at = chord.length - 2; at >= 0; at -= 1) actions.push({ type: "keyUp", value: keyOf(chord[at]) });
+    const context = frame ? await this.frameContext() : this.context;
+    if (!context) throw new Error("no iframe context");
+    await this.command("input.performActions", {
+      context,
+      actions: [{ type: "key", id: "keyboard", actions }],
+    });
+  }
+
+  /** Types text into whatever has focus, one key per character, in the page's or the frame's context. */
+  async type(text, { frame = false } = {}) {
+    const context = frame ? await this.frameContext() : this.context;
+    if (!context) throw new Error("no iframe context");
+    for (const character of text) {
+      await this.command("input.performActions", {
+        context,
+        actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: character }, { type: "keyUp", value: character }] }],
+      });
+      await sleep(15);
+    }
+  }
+
+  /** A real pointer press at page coordinates, in the page's or the frame's context. */
+  async clickAt(x, y, { frame = false } = {}) {
+    const context = frame ? await this.frameContext() : this.context;
+    if (!context) throw new Error("no iframe context");
+    await this.command("input.performActions", {
+      context,
+      actions: [{
+        type: "pointer",
+        id: "mouse",
+        parameters: { pointerType: "mouse" },
+        actions: [
+          { type: "pointerMove", x, y },
+          { type: "pointerDown", button: 0 },
+          { type: "pause", duration: 50 },
+          { type: "pointerUp", button: 0 },
+        ],
+      }],
+    });
+  }
+
+  /** Clicks the center of the first element matching a CSS selector, in the page or the frame. */
+  async clickSelector(selector, { frame = false } = {}) {
+    const expression = `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return JSON.stringify({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
+    })()`;
+    const found = frame ? await this.frameEvaluate(expression) : await this.evaluate(expression);
+    if (!found) throw new Error(`nothing matches ${selector}`);
+    const { x, y } = JSON.parse(found);
+    await this.clickAt(x, y, { frame });
+  }
+
+  /** A real wheel scroll at the center of `selector` (default: the frame's #content). */
+  async wheel(selector, deltaX, deltaY) {
+    const expression = `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return JSON.stringify({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
+    })()`;
+    const found = await this.frameEvaluate(expression);
+    if (!found) throw new Error(`nothing matches ${selector}`);
+    const { x, y } = JSON.parse(found);
+    const context = await this.frameContext();
+    if (!context) throw new Error("no iframe context");
+    await this.command("input.performActions", {
+      context,
+      actions: [{
+        type: "wheel",
+        id: "wheel",
+        actions: [{ type: "scroll", x, y, deltaX, deltaY }],
+      }],
+    });
+  }
+
+  /** The frame's visible text, for content checks across the whole viewer. */
+  frameText() {
+    return this.frameEvaluate("document.body.innerText");
   }
 
   /** Real pointer input at the center of the element `find(pattern)` returns. */
