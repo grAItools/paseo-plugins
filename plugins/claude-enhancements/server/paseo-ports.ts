@@ -5,8 +5,11 @@ import { type Reading, readWindows } from "./usage.ts";
 
 type PaseoApi = PluginHandlerContext["paseo"];
 
-/** Paseo's usage cache lives five minutes, so a reading it returns is at most that old. */
-const CACHE_TTL_MS = 5 * 60_000;
+/**
+ * Paseo caches Claude usage for 15 minutes (0.21.6 and 0.22.1; five in 0.19.3), so a reading it returns
+ * is at most that old. The legacy list gives no fetch time per source, only the oldest of all.
+ */
+export const CACHE_TTL_MS = 15 * 60_000;
 
 /** The key a login's report has in both `listUsage` and the pushed reports: Paseo's display name. */
 export function reportKey(sourceLabel: string, accountLabel: string | undefined): string {
@@ -39,7 +42,7 @@ export function paseoPorts(paseo: PaseoApi, now: () => number = Date.now): Guard
       const readings = new Map<string, Reading>();
       for (const provider of usage.providers) {
         if (provider.providerId !== "claude" || provider.status !== "available") continue;
-        // The legacy list gives the oldest fetch of all sources; Claude's is newer, and within the TTL.
+        // The legacy list gives the oldest fetch of all sources; Claude's is no older, and within the TTL.
         const fetchedAt = Date.parse(provider.fetchedAt ?? usage.fetchedAt);
         const at = Math.max(Number.isFinite(fetchedAt) ? fetchedAt : 0, now() - CACHE_TTL_MS);
         const reading = readWindows(provider.windows, at);

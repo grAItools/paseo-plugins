@@ -1,6 +1,6 @@
 # 0006. Read usage from Paseo's usage cache
 
-- Status: Accepted
+- Status: Accepted. Amended by [0013](0013-age-polled-readings-by-paseos-cache.md).
 - Date: 2026-12-09 (0.3.0)
 
 ## Context

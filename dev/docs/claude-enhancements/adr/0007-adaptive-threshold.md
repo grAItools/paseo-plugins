@@ -1,6 +1,7 @@
 # 0007. Pause at an adaptive threshold from the burn rate
 
-- Status: Accepted. Amended by [0012](0012-reserve-a-compaction-per-agent.md).
+- Status: Accepted. Amended by [0012](0012-reserve-a-compaction-per-agent.md) and
+  [0013](0013-age-polled-readings-by-paseos-cache.md).
 - Date: 2026-12-09 (0.3.0)
 
 ## Context

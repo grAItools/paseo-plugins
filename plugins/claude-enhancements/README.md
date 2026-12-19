@@ -16,8 +16,9 @@ once the window has reset.
 
 - It reads the Claude usage that Paseo already tracks. Claude Code reports it once per query of each agent, so during
   long turns the guard asks Paseo's cache when its reading is five minutes old. The cache refetches the usage endpoint
-  at most every five minutes, as the Usage panel does: while agents run, the guard costs at most one usage request every
-  five minutes. It never sends anything to an agent just to measure.
+  at most every 15 minutes, as the Usage panel does: while agents run, the guard costs at most one usage request every
+  15 minutes. The adaptive threshold reserves for the age of the reading. It never sends anything to an agent just to
+  measure.
 - By default the threshold adapts: it keeps in reserve what the running agents burn while they finish their step, plus a
   margin that grows with their number, plus one compaction for each agent and subagent when the reset is more than 50
   minutes after they stop, and does nothing when the window resets before it would run out. A fixed percentage is an

@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- The usage guard no longer takes a reading polled from Paseo's usage cache as fresher than it is. Paseo 0.21.6 and
+  later keep that cache for 15 minutes, not five, so in long turns the guard paused later than it should; it now pauses
+  earlier, and warns about an old reading only after 25 minutes instead of 15.
+
 ### Changed
 
 - The minimum Paseo version is now 0.21.6 (was 0.19.3), the version the plugin is built and tested against.

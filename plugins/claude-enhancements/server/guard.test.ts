@@ -232,11 +232,42 @@ test("a stale reading warns instead of pausing", async () => {
   const { guard, ports, world, clock, settings } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
   await guard.configure(settings);
   await guard.connect(ports);
-  clock.now = START + 20 * MIN;
+  clock.now = START + 26 * MIN;
   world.usage = new Map([["Claude", reading(START, 99, START + 120 * MIN)]]);
   await guard.tick();
   assert.equal(world.sent.length, 0);
   assert.deepEqual(world.notes, ["Claude usage unknown"]);
+});
+
+test("a polled reading as old as Paseo's 15-minute cache, aged by the next poll, still pauses", async () => {
+  const { guard, ports, world, clock, settings } = setup({ thresholdMode: "fixed", fixedThresholdPct: 90 });
+  await guard.configure(settings);
+  await guard.connect(ports);
+  clock.now = START + 20 * MIN;
+  world.usage = new Map([["Claude", reading(START, 95, START + 120 * MIN)]]);
+  await guard.tick();
+  assert.deepEqual(world.sent.map(({ agentId }) => agentId), ["a", "b"]);
+  assert.deepEqual(world.notes, ["Claude agents paused"]);
+});
+
+test("adaptive: a polled reading dated 15 minutes back reserves for its age and pauses where a fresh one does not", async () => {
+  // 90% of a 5-hour window that began 195 minutes ago burns about 0.46 %/min. Fresh, the threshold is
+  // about 94.8%; dated 15 minutes back it is about 87.9%.
+  const fresh = setup();
+  await fresh.guard.configure(fresh.settings);
+  await fresh.guard.connect(fresh.ports);
+  fresh.clock.now = START + 15 * MIN;
+  await fresh.guard.onReport("Claude", reading(fresh.clock.now, 90, START + 120 * MIN));
+  await fresh.guard.tick();
+  assert.equal(fresh.world.sent.length, 0);
+
+  const polled = setup();
+  await polled.guard.configure(polled.settings);
+  await polled.guard.connect(polled.ports);
+  polled.clock.now = START + 15 * MIN;
+  polled.world.usage = new Map([["Claude", reading(START, 90, START + 120 * MIN)]]);
+  await polled.guard.tick();
+  assert.deepEqual(polled.world.sent.map(({ agentId }) => agentId), ["a", "b"]);
 });
 
 test("the guard polls Paseo's cache while agents run and no reading came for 5 minutes", async () => {
