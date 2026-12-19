@@ -270,3 +270,19 @@ agent stopped at a permission prompt:
 
 So 0.2.0 already sends the held message after the user's next turn. What it doesn't do is rebuild it: threads answered
 during that turn are still listed, and the message lists what was waiting at the time of the Stop.
+
+### Folded turns
+
+Seen on 2026-12-19 by the UI smoke test, in the web app served by Paseo 0.22.1:
+- An answered turn that ran tools or sent earlier replies folds everything before its last reply behind a summary row
+  under its user message, such as "Ran 1 command" or "Ran 2 commands, used 1 other tool, and review relay list
+  comments"; a turn that only replies stays open. Paseo's `agent-stream/turn-collapse/model.ts` (read on `main`)
+  hides every item in that span except turn triggers, compactions and provider switches. That includes plugin rows.
+  The label depends on the tools the agent used.
+- So the plugin's rows that land inside a turn are folded once the turn is answered:
+  - "Connected to Review Relay at …", written after the start message;
+  - "Review submitted …", written after the message that carries the review.
+  The daemon's timeline still holds them, and opening the summary shows them. Rows written while the agent is idle,
+  after its last reply, stay in view, such as "Review started …" and "Disconnected from Review Relay".
+- Both app bundles at hand, 0.21.6 and 0.22.1, carry the fold. On 0.22.1 the connect row was folded in both runs; on
+  0.21.6 the UI test's old connect-row check failed once in six runs, probably the same fold.
