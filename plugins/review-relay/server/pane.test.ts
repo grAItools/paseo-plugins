@@ -1,0 +1,289 @@
+import assert from "node:assert/strict";
+import looseAssert from "node:assert";
+import test from "node:test";
+import vm from "node:vm";
+import { allowedRequest, chunkMessage, forceHumanSource, inlinePage, PAGE_ASSETS, SHIM } from "./pane.ts";
+
+// The shim runs inside a fresh vm realm whose objects (Array, Object) differ from this one, so the
+// strict import's deepEqual fails on prototype identity: the loose one is the check for its values.
+function looseDeepEqual(actual: unknown, expected: unknown, message?: string): void {
+  looseAssert.deepEqual(actual, expected, message ?? "");
+}
+
+// A page shaped like the viewer's: two stylesheets (one the icon), two scripts.
+const PAGE = `<!doctype html>
+<html>
+<head>
+<link rel="icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<script src="highlight/highlight.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>`;
+
+const files = (overrides: Record<string, string> = {}) =>
+  PAGE_ASSETS.map((path) => ({ path, body: overrides[path] ?? `contents of ${path};` }));
+
+test("inlinePage inlines every named file and the shim before app.js", () => {
+  const out = inlinePage(PAGE, files({ "app.js": "the app;" }), "/* shim */");
+  assert.ok(!out.includes('href="style.css"'), "the stylesheet link is gone");
+  assert.ok(!out.includes('src="app.js"'), "the app script tag is gone");
+  assert.ok(out.includes("<style>\ncontents of style.css;\n</style>"), "style.css is inlined");
+  assert.ok(out.includes("/* shim */\nthe app;"), "the shim precedes app.js contents");
+  assert.ok(out.includes("data:image/svg+xml;base64,"), "the icon is a data URL");
+  assert.ok(out.includes("contents of highlight/highlight.min.js;"), "highlight is inlined");
+});
+
+test("inlinePage places the shim only before app.js, not highlight", () => {
+  const out = inlinePage(PAGE, files(), "SHIM()");
+  assert.ok(out.indexOf("SHIM()") < out.indexOf("contents of app.js;"));
+  assert.ok(out.indexOf("contents of highlight/highlight.min.js;") < out.indexOf("SHIM()"));
+});
+
+test("inlinePage fails loudly on a renamed asset", () => {
+  const renamed = PAGE.replace("style.css", "styles.css");
+  assert.throws(() => inlinePage(renamed, files(), "shim"), /names unknown files: styles\.css/);
+});
+
+test("inlinePage fails when a named file was not fetched", () => {
+  assert.throws(() => inlinePage(PAGE, files().filter((file) => file.path !== "app.js"), "shim"), /app\.js, which was not fetched/);
+});
+
+test("inlinePage leaves nothing to fetch behind", () => {
+  const out = inlinePage(PAGE, files(), "shim");
+  assert.ok(!/href="(?!data:)/.test(out), "no non-data href remains");
+  assert.ok(!/<script\b[^>]*src=/.test(out), "no script src remains");
+});
+
+test("the allowlist takes every call the page makes and nothing else", () => {
+  const id = "0f79d3a2-6b68-4c9e-9d43-9a5f2f04b111";
+  const allowed = [
+    ["GET", "/v1/session"],
+    ["GET", "/v1/files"],
+    ["GET", "/v1/comments"],
+    ["GET", "/v1/view?path=a.txt"],
+    ["GET", "/v1/view?path=a.txt&full=1"],
+    ["GET", "/v1/instructions"],
+    ["POST", "/v1/comments"],
+    ["POST", `/v1/comments/${id}/replies`],
+    ["PATCH", `/v1/comments/${id}`],
+    ["PUT", `/v1/comments/${id}/resolved`],
+    ["DELETE", `/v1/comments/${id}`],
+    ["PUT", "/v1/overall"],
+    ["PUT", "/v1/reviewed"],
+    ["DELETE", "/v1/reviewed"],
+    ["PUT", "/v1/layout"],
+    ["DELETE", "/v1/comments"],
+    ["DELETE", "/v1/review"],
+  ];
+  for (const [method, path] of allowed) assert.ok(allowedRequest(method, path), `${method} ${path}`);
+  const refused = [
+    ["GET", "/v1/events"],
+    ["POST", "/v1/session"],
+    ["GET", "/"],
+    ["DELETE", `/v1/comments/${id}/replies`],
+    ["PATCH", "/v1/comments"],
+    ["GET", `/v1/comments/${id}`],
+    ["PUT", "/v1/../etc/passwd"],
+    ["PATCH", "/v1/comments/not-a-uuid"],
+    ["DELETE", "/v1/comments/short-id"],
+    ["TRACE", "/v1/comments"],
+  ];
+  for (const [method, path] of refused) assert.ok(!allowedRequest(method, path), `${method} ${path}`);
+});
+
+test("comment writes get source: human forced", () => {
+  assert.deepEqual(forceHumanSource("POST", "/v1/comments", { path: "a.txt", line: 1, body: "x", source: "agent" }), {
+    path: "a.txt",
+    line: 1,
+    body: "x",
+    source: "human",
+  });
+  assert.deepEqual(forceHumanSource("POST", "/v1/comments/0f79d3a2-6b68-4c9e-9d43-9a5f2f04b111/replies", { body: "y" }), {
+    body: "y",
+    source: "human",
+  });
+  assert.deepEqual(forceHumanSource("PATCH", "/v1/comments/0f79d3a2-6b68-4c9e-9d43-9a5f2f04b111", { body: "z" }), {
+    body: "z",
+    source: "human",
+  });
+});
+
+test("reads and non-comment writes keep their body", () => {
+  assert.deepEqual(forceHumanSource("GET", "/v1/comments", { source: "agent" }), { source: "agent" });
+  assert.deepEqual(forceHumanSource("PUT", "/v1/overall", { overall: "x" }), { overall: "x" });
+  assert.equal(forceHumanSource("POST", "/v1/comments", undefined), undefined);
+  assert.deepEqual(forceHumanSource("POST", "/v1/comments", ["array"]), ["array"]);
+});
+
+test("chunkMessage passes small messages through", () => {
+  const message = { v: 1, type: "response", id: 3, status: 200, body: { files: [] } };
+  assert.deepEqual(chunkMessage(message), [message]);
+});
+
+test("chunkMessage shards a big message into ordered pieces that reassemble exactly", () => {
+  const message = { v: 1, type: "response", id: 4, status: 200, body: "x".repeat(1000) };
+  const pieces = chunkMessage(message, 300);
+  assert.ok(pieces.length > 3, `sharded into ${pieces.length} pieces`);
+
+  // Narrow each piece once; the shard header and piece text are the contract with the shim.
+  const shardPieces = pieces.map((piece) => {
+    assert.ok(typeof piece === "object" && piece !== null && "shard" in piece && "index" in piece && "piece" in piece, "a shard message");
+    const { shard, index, piece: text } = piece as { shard: { id: string; count: number }; index: number; piece: string };
+    return { shard, index, text };
+  });
+  assert.deepEqual(
+    JSON.parse(shardPieces.map((piece) => piece.text).join("")),
+    message,
+  );
+  // Every piece is within the limit once wrapped as a message, and the headers agree.
+  for (const { shard, text } of shardPieces) {
+    assert.ok(text.length <= 300);
+    assert.equal(shard.count, shardPieces.length);
+  }
+  assert.equal(new Set(shardPieces.map((piece) => piece.shard.id)).size, 1);
+  assert.deepEqual(
+    shardPieces.map((piece) => piece.index),
+    [...shardPieces.keys()],
+  );
+});
+
+// ---- The shim, run in a fake frame -------------------------------------------------------------
+
+/** What the shim needs of `window`; the fake frame posts host messages through `post`. */
+interface FakeWindow {
+  __reviewRelayPane: boolean | undefined;
+  parent: { posted: unknown[]; postMessage(message: unknown): void };
+  addEventListener(name: string, listener: (event: { data: unknown }) => void): void;
+  listeners: Record<string, Array<(event: { data: unknown }) => void>>;
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+  EventSource?: unknown;
+  navigator: { clipboard?: { writeText(text: string): Promise<void> } };
+}
+
+/** The last host message of a shape, narrowed. */
+function posted<T extends { type: string }>(window: FakeWindow, type: T["type"]): T {
+  for (let at = window.parent.posted.length - 1; at >= 0; at -= 1) {
+    const message = window.parent.posted[at]!;
+    if (typeof message === "object" && message !== null && "type" in message && message.type === type) return message as T;
+  }
+  throw new Error(`no posted message of type ${type}`);
+}
+
+/** One macrotask: promises queued by the shim settle before this resolves. */
+const settle = () => new Promise<void>((resolve) => queueMicrotask(() => resolve()));
+
+function fakeWindow(): FakeWindow {
+  const window: FakeWindow = {
+    __reviewRelayPane: undefined,
+    parent: { posted: [], postMessage(message: unknown) { window.parent.posted.push(message); } },
+    listeners: {},
+    // The shim only falls back to native fetch off /v1; the tests never take that path.
+    fetch: () => {
+      throw new Error("native fetch must not be called for /v1");
+    },
+    navigator: {},
+    addEventListener(name, listener) {
+      (window.listeners[name] ??= []).push(listener);
+    },
+  };
+  return window;
+}
+
+function runShim(window: FakeWindow) {
+  // Response is what the bridged fetch resolves with; the vm realm has no DOM globals.
+  vm.runInNewContext(SHIM.replace(/^\n/, ""), { window, navigator: window.navigator, Promise, Response }, { timeout: 2_000 });
+}
+
+/** Posts a host message into the shim as the frame would. */
+function post(window: FakeWindow, message: unknown) {
+  for (const listener of window.listeners.message ?? []) listener({ data: message });
+}
+
+test("the shim sends hello, and a ready answer resolves the EventSource's open", async () => {
+  const window = fakeWindow();
+  runShim(window);
+  looseDeepEqual(window.parent.posted, [{ v: 1, type: "hello" }]);
+
+  const PaneEventSource = window.EventSource as new () => {
+    readyState: number;
+    addEventListener(name: string, listener: (event: { data: string }) => void): void;
+  };
+  const source = new PaneEventSource();
+  const seen: string[] = [];
+  source.addEventListener("open", () => seen.push("open"));
+  post(window, { v: 1, type: "ready" });
+  await settle();
+  await settle();
+  looseDeepEqual(seen, ["open"]);
+  assert.equal(source.readyState, 1);
+});
+
+test("the shim bridges fetch to a postMessage round trip and back", async () => {
+  const window = fakeWindow();
+  runShim(window);
+  const pending = window.fetch("/v1/files", { method: "GET" });
+  await settle();
+  const request = posted<{ type: "request"; id: number; method: string; path: string }>(window, "request");
+  assert.equal(request.method, "GET");
+  assert.equal(request.path, "/v1/files");
+
+  post(window, { v: 1, type: "response", id: request.id, status: 200, body: { files: [{ path: "a.txt" }] } });
+  const response = await pending;
+  assert.equal(response.status, 200);
+  looseDeepEqual(await response.json(), { files: [{ path: "a.txt" }] });
+});
+
+test("the shim turns an error answer into a rejected fetch", async () => {
+  const window = fakeWindow();
+  runShim(window);
+  const pending = window.fetch("/v1/comments", { method: "POST", body: JSON.stringify({ body: "hi" }) });
+  await settle();
+  const request = posted<{ type: "request"; id: number; method: string; body: unknown }>(window, "request");
+  assert.equal(request.method, "POST");
+  looseDeepEqual(request.body, { body: "hi" });
+  post(window, { v: 1, type: "error", id: request.id, message: "no viewer" });
+  await assert.rejects(pending, /no viewer/);
+});
+
+test("the shim reassembles sharded host messages", async () => {
+  const window = fakeWindow();
+  runShim(window);
+  const PaneEventSource = window.EventSource as new () => {
+    addEventListener(name: string, listener: (event: { data: string }) => void): void;
+  };
+  const source = new PaneEventSource();
+  const seen: unknown[] = [];
+  source.addEventListener("navigate", (event) => seen.push(JSON.parse(event.data)));
+  post(window, { v: 1, type: "ready" });
+
+  const whole = JSON.stringify({ v: 1, type: "event", name: "navigate", data: { path: "a.txt", line: 3 } });
+  const pieces = [whole.slice(0, 40), whole.slice(40, 80), whole.slice(80)];
+  pieces.forEach((piece, index) => post(window, { v: 1, shard: { id: "s", count: pieces.length }, index, piece }));
+  await settle();
+  looseDeepEqual(seen, [{ path: "a.txt", line: 3 }]);
+});
+
+test("the shim forwards clipboard writes to the host", async () => {
+  const window = fakeWindow();
+  runShim(window);
+  const clipboard = window.navigator.clipboard;
+  assert.ok(clipboard, "the shim installed a clipboard");
+  await clipboard.writeText("comment id");
+  looseDeepEqual(window.parent.posted.at(-1), { v: 1, type: "clipboard", text: "comment id" });
+});
+
+test("the shim is idempotent when run twice", () => {
+  const window = fakeWindow();
+  runShim(window);
+  const before = window.parent.posted.length;
+  runShim(window);
+  assert.equal(window.parent.posted.length, before, "the second run returns early");
+});
+
+test("the shim stays small and guards double installation", () => {
+  assert.ok(SHIM.includes("window.__reviewRelayPane"));
+  assert.ok(SHIM.length < 8_000, `shim stays small (${SHIM.length} bytes)`);
+});

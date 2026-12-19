@@ -12,6 +12,7 @@ import {
 import { Connections } from "./server/connections.ts";
 import { GITHUB_RELEASES_BASE_URL, installPinned } from "./server/download.ts";
 import { type PaseoApi, paseoAgentPort } from "./server/paseo-ports.ts";
+import { PaneDeps, ViewerPane } from "./server/pane.ts";
 import { PIN } from "./server/pin.ts";
 import { resolveRoot } from "./server/root.ts";
 import { makeTools, toolsFor } from "./server/tools.ts";
@@ -31,6 +32,9 @@ import {
   statusRpc,
   submitRpc,
   usageRpc,
+  viewerEventsSubscription,
+  viewerPageRpc,
+  viewerRequestRpc,
   viewerRpc,
 } from "./shared/contracts.ts";
 
@@ -93,6 +97,24 @@ export default function contribute(server: PluginServerContext) {
 
   const agentTools = makeTools((agentId) => connections.reviewFor(agentId));
 
+  // The pane (ADR 0019): resolves a workspace's review root as connect does for an agent's cwd.
+  // A workspace directory is not yet a root: it still goes through git rev-parse --show-toplevel.
+  const paneDeps: PaneDeps = {
+    async resolveRoot(workspaceId) {
+      const handle = getPaseo().workspaces.ref(workspaceId);
+      const snapshot = await handle.refresh();
+      const directory = handle.current()?.workspaceDirectory ?? snapshot?.workspaceDirectory ?? null;
+      if (!directory) throw new Error("Workspace has no directory");
+      return resolveRoot(directory);
+    },
+    async resolveBinary() {
+      const found = await lookupBinary();
+      return found.ok ? found.binary.path : null;
+    },
+    log,
+  };
+  const pane = new ViewerPane(viewers, paneDeps);
+
   /** Keeps the newest client and starts the lazy restore (the scan) once one is known. */
   const take = (context: PluginHandlerContext): Promise<void> => {
     paseo = context.paseo;
@@ -144,6 +166,24 @@ export default function contribute(server: PluginServerContext) {
       if (agentId !== undefined) await connections.installFailed(agentId, message);
       return { ok: false, error: message };
     }
+  });
+  server.handle(viewerPageRpc, async ({ workspaceId, kind }, context) => {
+    await take(context);
+    try {
+      return { ok: true, html: await pane.page(workspaceId, kind) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+  server.handle(viewerRequestRpc, async ({ workspaceId, kind, method, path, body }, context) => {
+    await take(context);
+    return pane.request(workspaceId, kind, method, path, body);
+  });
+  server.handle(viewerEventsSubscription, (input, context) => {
+    // The subscription's context has a Paseo client too (PluginHandlerContext); adopt it so
+    // `resolveRoot` can use one even before any RPC ran.
+    paseo = context.paseo;
+    return pane.events(input, context);
   });
   server.handle(viewerRpc, async ({ agentId, kind }, context) => {
     await take(context);

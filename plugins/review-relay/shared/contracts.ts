@@ -1,4 +1,4 @@
-import { defineRpc, defineSettings } from "@getpaseo/plugin";
+import { defineRpc, defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const PLUGIN_ID = "review-relay";
@@ -137,6 +137,64 @@ export const viewerRpc = defineRpc({
   name: "review.viewer",
   input: AgentInput.extend({ kind: z.enum(["branch", "files"]) }),
   output: z.object({ ok: z.boolean(), url: z.string().optional(), error: z.string().optional() }),
+});
+
+/** The viewer's view kinds, shared by the pane's RPCs and subscription. */
+export const ViewerKind = z.enum(["branch", "files"]);
+export type ViewerKind = z.infer<typeof ViewerKind>;
+
+const ViewerTarget = z.object({ workspaceId: z.string().min(1), kind: ViewerKind });
+
+/**
+ * The viewer's page as one HTML string, for a pane's `HtmlFrame` (ADR 0019). The server starts or
+ * reuses the viewer for the workspace's review root, fetches `/` and the four files it names, and
+ * inlines them (the icon as a `data:` URL) with a shim script before `app.js`.
+ */
+export const viewerPageRpc = defineRpc({
+  name: "review.viewer.page",
+  input: ViewerTarget,
+  output: z.object({
+    ok: z.boolean(),
+    /** The whole page, about 220 KB. */
+    html: z.string().optional(),
+    error: z.string().optional(),
+  }),
+});
+
+/** One `/v1` request forwarded to the viewer (the page's own traffic, bridged over plugin RPC). */
+export const viewerRequestRpc = defineRpc({
+  name: "review.viewer.request",
+  input: ViewerTarget.extend({
+    method: z.enum(["GET", "PUT", "POST", "PATCH", "DELETE"]),
+    /** Path with query, always starting `/v1/`. */
+    path: z.string().min(1),
+    /** The JSON body the page sent, if any. */
+    body: z.unknown().optional(),
+  }),
+  output: z.object({
+    /** The viewer's HTTP status; a bridge failure itself is an RPC error. */
+    status: z.number().int(),
+    /** The viewer's answer body: parsed JSON when it is JSON, text otherwise. */
+    body: z.unknown(),
+  }),
+});
+
+/** One viewer event relayed to the pane: `state` (something changed) or `navigate` (jump to a line). */
+export const ViewerEvent = z.object({
+  name: z.enum(["open", "state", "navigate"]),
+  /** `navigate` carries `{path, line, endLine, commentId?}`; the others carry nothing. */
+  data: z.unknown().optional(),
+});
+export type ViewerEvent = z.infer<typeof ViewerEvent>;
+
+/**
+ * The viewer's event stream for one root and kind, relayed from `/v1/events` SSE. It starts no
+ * viewer: it waits until `review.viewer.page` has started one, and follows a restarted one.
+ */
+export const viewerEventsSubscription = defineSubscription({
+  name: "review.viewer.events",
+  input: ViewerTarget,
+  event: ViewerEvent,
 });
 
 export const ReviewStatus = z.object({

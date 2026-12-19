@@ -24,6 +24,9 @@ export interface ViewerOptions {
 interface Running {
   child: ViewerChild;
   url: Promise<string>;
+  /** Mirrors `url`'s settlement, so `peek` stays synchronous. */
+  urlStatus: "pending" | "fulfilled" | "rejected";
+  urlValue: string | null;
 }
 
 /** A complete stdout line holding the URL: a chunk can end mid-URL. */
@@ -38,6 +41,9 @@ export class Viewers {
   private readonly running = new Map<string, Running>();
   private stopped = false;
 
+  /** The pane's inlined page, one entry per viewer process; set by the pane module. */
+  pageCache: Map<string, Promise<string>> | null = null;
+
   private readonly options: ViewerOptions;
 
   constructor(options: ViewerOptions = {}) {
@@ -51,6 +57,23 @@ export class Viewers {
     const existing = this.running.get(key);
     if (existing) return existing.url;
 
+    const url = this.start(root, binaryPath, kind);
+    this.pageCache?.delete(key);
+    return url;
+  }
+
+  /**
+   * The URL of the viewer for root and kind when one runs, null otherwise. Starts nothing: the
+   * event subscription must not bring a viewer up on its own (ADR 0019).
+   */
+  peek(root: string, kind: ViewKind): string | null {
+    const entry = this.running.get(`${kind}\0${root}`);
+    if (!entry) return null;
+    return entry.urlStatus === "fulfilled" ? entry.urlValue : null;
+  }
+
+  private start(root: string, binaryPath: string, kind: ViewKind): Promise<string> {
+    const key = `${kind}\0${root}`;
     const spawn =
       this.options.spawn ??
       ((command, args, spawnOptions) => spawnProcess(command, args, spawnOptions) as unknown as ViewerChild);
@@ -87,8 +110,17 @@ export class Viewers {
       });
     });
     // Unobserved rejections of a viewer nobody waits on any more must not crash the plugin.
+    url.then(
+      (value) => {
+        if (this.running.get(key)?.child === child) {
+          this.running.get(key)!.urlStatus = "fulfilled";
+          this.running.get(key)!.urlValue = value;
+        }
+      },
+      () => undefined,
+    );
     url.catch(() => undefined);
-    this.running.set(key, { child, url });
+    this.running.set(key, { child, url, urlStatus: "pending", urlValue: null });
     return url;
   }
 
