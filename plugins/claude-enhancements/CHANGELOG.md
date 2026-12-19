@@ -6,15 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
+### Changed
+
+- The minimum Paseo version is now 0.21.6 (was 0.19.3), the version the plugin is built and tested against.
+
 ### Fixed
 
 - The usage guard no longer takes a reading polled from Paseo's usage cache as fresher than it is. Paseo 0.21.6 and
   later keep that cache for 15 minutes, not five, so in long turns the guard paused later than it should; it now pauses
   earlier, and warns about an old reading only after 25 minutes instead of 15.
-
-### Changed
-
-- The minimum Paseo version is now 0.21.6 (was 0.19.3), the version the plugin is built and tested against.
 
 ## [0.4.1] - 2026-12-17
 
@@ -79,7 +81,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - An off-by-default entrypoint label starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=Paseo`.
 - Paseo 0.17.4 or later is required.
 
-[Unreleased]: https://github.com/grAItools/paseo-plugins/compare/claude-enhancements-v0.4.1...main
+[Unreleased]: https://github.com/grAItools/paseo-plugins/compare/claude-enhancements-v0.5.0...main
+[0.5.0]: https://github.com/grAItools/paseo-plugins/compare/claude-enhancements-v0.4.1...claude-enhancements-v0.5.0
 [0.4.1]: https://github.com/grAItools/paseo-plugins/compare/claude-enhancements-v0.4.0...claude-enhancements-v0.4.1
 [0.4.0]: https://github.com/grAItools/paseo-plugins/compare/claude-enhancements-v0.3.0...claude-enhancements-v0.4.0
 [0.3.0]: https://github.com/grAItools/paseo-plugins/compare/claude-enhancements-v0.2.0...claude-enhancements-v0.3.0
