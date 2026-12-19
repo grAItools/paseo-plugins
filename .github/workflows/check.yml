@@ -1,6 +1,6 @@
 # Run plugin validation, typecheck and tests on pull requests and pushes to main, on Linux and
-# macOS, and run Review Relay's opt-in test against the pinned release. The "main" ruleset requires
-# only the job named check; the macOS and real-binary jobs are not required checks yet.
+# macOS, run Review Relay's opt-in test against the pinned release, and report test coverage. The
+# "main" ruleset requires only the job named check; the other jobs are not required checks.
 name: check
 
 on:
@@ -62,3 +62,16 @@ jobs:
         working-directory: plugins/review-relay
         env:
           REVIEW_RELAY_INTEGRATION: "1"
+
+  # Report only: prints each plugin's coverage table in the log and fails only if a test fails.
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm run coverage

@@ -40,7 +40,7 @@ function validFixture(t) {
     private: true,
     version: VERSION,
     license: "BSD-3-Clause",
-    scripts: { typecheck: "tsc --noEmit", test: "node --test" },
+    scripts: { typecheck: "tsc --noEmit", test: "node --test", coverage: "node --test --experimental-test-coverage" },
     files: ["NOTICE"],
   });
   write(path.join(root, "plugins/demo/README.md"), "# Demo\n");
@@ -110,6 +110,14 @@ test("a missing package files entry fails", (t) => {
     packageJson.files = ["MISSING_NOTICE"];
   });
   expectProblem(root, 'files entry "MISSING_NOTICE" does not exist');
+});
+
+test("a missing coverage script fails", (t) => {
+  const root = validFixture(t);
+  updateJson(root, "plugins/demo/package.json", (packageJson) => {
+    delete packageJson.scripts.coverage;
+  });
+  expectProblem(root, "package.json has no coverage script");
 });
 
 test("runtime dependencies without a manifest build step fail", (t) => {

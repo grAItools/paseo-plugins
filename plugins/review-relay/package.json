@@ -17,7 +17,8 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"server/*.test.ts\" \"client/*.test.ts\""
+    "test": "node --test \"server/*.test.ts\" \"client/*.test.ts\"",
+    "coverage": "node --test --experimental-test-coverage \"server/*.test.ts\" \"client/*.test.ts\""
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.21.3",
