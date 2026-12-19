@@ -18,7 +18,7 @@
 import { closeSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { Browser } from "./browser.mjs";
 import { PLUGIN_DIR, REVIEW_RELAY_BINARY, TestEnv, sleep, until } from "./lib.mjs";
 
@@ -62,17 +62,47 @@ function pluginLog() {
 
 const paneRequestCount = () => (pluginLog().match(/pane request:/g) ?? []).length;
 
-/** Adds a comment straight through the review server, as an editor outside the pane would. */
-async function outsideComment(root, body, line) {
-  const found = env.reviewEndpoint().find((d) => d.root === root);
-  if (!found) throw new Error(`no review server descriptor for ${root}`);
-  const res = await fetch(`${found.endpoint.replace(/\/$/, "")}/v1/comments`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ path: "committed.ts", line, body, source: "human" }),
-    signal: AbortSignal.timeout(10_000),
+/**
+ * Adds a comment the way a front-end outside the pane does: `review-relay attach --workspace`
+ * over JSON lines (F2), one request on stdin, its answer on stdout. The attach process starts or
+ * joins the review and exits with stdin.
+ */
+async function outsideComment(body, line) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(REVIEW_RELAY_BINARY, ["attach", "--workspace", repo], {
+      env: env.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => {
+      out += chunk.toString();
+      // The answer to our request ends the exchange; `attached` may still be coming.
+      if (out.includes(`"id":1`)) {
+        child.stdin.end();
+        for (const text of out.split("\n")) {
+          try {
+            const message = JSON.parse(text);
+            if (message.type === "response" && message.id === 1) {
+              child.kill("SIGTERM");
+              if (message.status === 201) resolve();
+              else reject(new Error(`attach POST /v1/comments: ${message.status}`));
+              return;
+            }
+          } catch {}
+        }
+      }
+    });
+    child.stderr.on("data", (chunk) => {
+      err += chunk.toString();
+    });
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      if (out.includes(`"id":1`)) return; // answered already
+      reject(new Error(`attach exited (${code}) after ${JSON.stringify(out.slice(0, 200))}: ${err.slice(-200)}`));
+    });
+    child.stdin.write(`${JSON.stringify({ id: 1, method: "POST", path: "/v1/comments", body: { path: "committed.ts", line, body, source: "human" } })}\n`);
   });
-  if (res.status !== 201) throw new Error(`POST /v1/comments: ${res.status}`);
 }
 
 /** Reads the review's comments through the plugin's own bridge, the way the pane does. */
@@ -257,7 +287,7 @@ async function main() {
 
   // (c) a comment added outside the pane shows up through the event subscription, no reload.
   const outsideBody = `outside comment ${Date.now()}`;
-  await outsideComment(repo, outsideBody, 0);
+  await outsideComment(outsideBody, 0);
   const viaEvents = await until("the outside comment in the pane", async () => (await browser.frameText()).includes(outsideBody), 20_000, 1000).catch(() => null);
   check("c a comment added outside the pane shows up through events", Boolean(viaEvents),
     viaEvents ? "shown without a reload" : "never appeared");

@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import looseAssert from "node:assert";
 import test from "node:test";
 import vm from "node:vm";
-import { allowedRequest, chunkMessage, forceHumanSource, inlinePage, PAGE_ASSETS, SHIM } from "./pane.ts";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { allowedRequest, chunkMessage, forceHumanSource, inlinePage, PAGE_ASSETS, SHIM, ViewerPane } from "./pane.ts";
+import { type ViewerChild, Viewers } from "./viewer.ts";
 
 // The shim runs inside a fresh vm realm whose objects (Array, Object) differ from this one, so the
 // strict import's deepEqual fails on prototype identity: the loose one is the check for its values.
@@ -148,6 +151,87 @@ test("chunkMessage shards a big message into ordered pieces that reassemble exac
     shardPieces.map((piece) => piece.index),
     [...shardPieces.keys()],
   );
+});
+
+// ---- ViewerPane.page, served by a fake viewer --------------------------------------------------
+
+class FakeViewerChild extends EventEmitter implements ViewerChild {
+  readonly stdout = new PassThrough();
+  readonly stderr = new PassThrough();
+}
+
+/** A Viewers whose spawn fakes the process, and a fetch that serves a small viewer. */
+function paneHarness() {
+  const spawned: FakeViewerChild[] = [];
+  const viewers = new Viewers({
+    spawn: (_command, _args, _options) => {
+      const child = new FakeViewerChild();
+      spawned.push(child);
+      return child;
+    },
+    terminate: async () => undefined,
+    startTimeoutMs: 500,
+  });
+  const fetched: string[] = [];
+  const pane = new ViewerPane(viewers, {
+    // The page's asset bodies are the fetch count, not their content, that this harness checks.
+    fetch: async (url) => {
+      const path = new URL(url).pathname;
+      fetched.push(path);
+      const body = path === "/" ? PAGE : path.includes("icon") ? "<svg/>" : `/* ${path} */`;
+      return new Response(body, { status: 200 });
+    },
+    resolveRoot: async (workspaceId) => {
+      if (workspaceId === "ws") return "/repo";
+      throw new Error(`unknown workspace ${workspaceId}`);
+    },
+    resolveBinary: async () => "/bin/review-relay",
+  });
+  const printed = new Set<FakeViewerChild>();
+  /** Waits for the newest unstarted viewer and prints its URL, as the binary's first stdout line. */
+  const startViewer = async () => {
+    for (let at = 0; at < 100; at += 1) {
+      const child = spawned.find((entry) => !printed.has(entry));
+      if (child) {
+        printed.add(child);
+        child.stdout.write(`http://127.0.0.1:${9 + printed.size}/\n`);
+        return;
+      }
+      await settle();
+    }
+    throw new Error("no viewer to start");
+  };
+  return { pane, viewers, spawned, fetched, startViewer };
+}
+
+test("the first page is built once and served twice from the cache", async () => {
+  const harness = paneHarness();
+  const first = harness.pane.page("ws", "branch");
+  await harness.startViewer();
+  const html = await first;
+  assert.ok(html.includes("data:image/svg+xml;base64,PHN2Zy8+"), "the icon is inlined as a data URL");
+  // The first page request fetched / and the four assets exactly once.
+  assert.equal(harness.fetched.filter((path) => path === "/").length, 1);
+
+  const second = await harness.pane.page("ws", "branch");
+  assert.equal(second, html, "the cached page is the same string");
+  assert.equal(harness.fetched.filter((path) => path === "/").length, 1, "no refetch on the second call");
+  await harness.viewers.stop();
+});
+
+test("a viewer restart drops the cached page; the next call rebuilds it", async () => {
+  const harness = paneHarness();
+  const first = harness.pane.page("ws", "branch");
+  await harness.startViewer();
+  await first;
+  // The viewer process exits and the next page call restarts it.
+  harness.spawned[0]!.emit("exit", 0);
+  const rebuilt = harness.pane.page("ws", "branch");
+  await harness.startViewer();
+  const html = await rebuilt;
+  assert.ok(html.includes("data:image/svg+xml;base64,"), "the rebuilt page inlines the icon again");
+  assert.equal(harness.fetched.filter((path) => path === "/").length, 2, "the restart refetched the page");
+  await harness.viewers.stop();
 });
 
 // ---- The shim, run in a fake frame -------------------------------------------------------------

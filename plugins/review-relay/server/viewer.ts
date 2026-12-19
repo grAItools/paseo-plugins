@@ -41,7 +41,7 @@ export class Viewers {
   private readonly running = new Map<string, Running>();
   private stopped = false;
 
-  /** The pane's inlined page, one entry per viewer process; set by the pane module. */
+  /** The pane's inlined page, one entry per viewer process; dropped when the process exits. */
   pageCache: Map<string, Promise<string>> | null = null;
 
   private readonly options: ViewerOptions;
@@ -58,7 +58,6 @@ export class Viewers {
     if (existing) return existing.url;
 
     const url = this.start(root, binaryPath, kind);
-    this.pageCache?.delete(key);
     return url;
   }
 
@@ -103,7 +102,11 @@ export class Viewers {
       });
       child.once("error", (error) => fail(error));
       child.once("exit", (code) => {
-        if (this.running.get(key)?.child === child) this.running.delete(key);
+        if (this.running.get(key)?.child === child) {
+          this.running.delete(key);
+          // The pane's cached page came from this process; it is stale the moment the process is gone.
+          this.pageCache?.delete(key);
+        }
         clearTimeout(timer);
         const detail = err.trim().split("\n").pop();
         reject(new Error(`the viewer exited (code ${code})${detail ? `: ${detail}` : ""}`));
