@@ -274,10 +274,11 @@ during that turn are still listed, and the message lists what was waiting at the
 ### Folded turns
 
 Seen on 2026-12-19 by the UI smoke test, in the web app served by Paseo 0.22.1:
-- An answered turn folds everything before its last reply behind a summary row under its user message, such as "Ran 1
-  command" or "Ran 2 commands, used 1 other tool, and review relay list comments". Paseo's
-  `agent-stream/turn-collapse/model.ts` (read on `main`) hides every item in that span except turn triggers,
-  compactions and provider switches. That includes plugin rows. The label depends on the tools the agent used.
+- An answered turn that ran tools or sent earlier replies folds everything before its last reply behind a summary row
+  under its user message, such as "Ran 1 command" or "Ran 2 commands, used 1 other tool, and review relay list
+  comments"; a turn that only replies stays open. Paseo's `agent-stream/turn-collapse/model.ts` (read on `main`)
+  hides every item in that span except turn triggers, compactions and provider switches. That includes plugin rows.
+  The label depends on the tools the agent used.
 - So the plugin's rows that land inside a turn are folded once the turn is answered:
   - "Connected to Review Relay at …", written after the start message;
   - "Review submitted …", written after the message that carries the review.
