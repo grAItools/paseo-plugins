@@ -19,10 +19,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const PLUGIN_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const REPO = path.resolve(PLUGIN_DIR, "..", "..");
-const { createHostClient } = await import(
-  path.join(REPO, "node_modules/@getpaseo/client/dist/node/index.js")
-);
+// Resolved like any import, so it works wherever npm placed the package (hoisted or under the plugin).
+const { createHostClient } = await import("@getpaseo/client/node");
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
