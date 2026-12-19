@@ -41,7 +41,7 @@ function writePlugin(root) {
     private: true,
     version: VERSION,
     license: "BSD-3-Clause",
-    scripts: { typecheck: "tsc --noEmit", test: "node --test" },
+    scripts: { typecheck: "tsc --noEmit", test: "node --test", coverage: "node --test --experimental-test-coverage" },
   });
   write(path.join(root, "plugins/demo/README.md"), "# Demo\n");
   write(path.join(root, "plugins/demo/OVERVIEW.md"), "Demo overview.\n");

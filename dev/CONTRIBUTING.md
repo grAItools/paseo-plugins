@@ -21,7 +21,8 @@ a required check; a pull request should not be merged while the macOS one fails.
 
 - manifest and package identity and the shared lock entry;
 - required documents, the current-version changelog section, entrypoints and the plugin-root layout;
-- package `files` entries, build steps for runtime dependencies and import boundaries.
+- the `typecheck`, `test` and `coverage` scripts, package `files` entries, build steps for runtime dependencies and
+  import boundaries.
 
 ## Test coverage
 
@@ -30,10 +31,11 @@ experimental in Node 24) and prints a table per plugin. CI runs it as the `cover
 check. It is a report, not a gate: no threshold fails it, and a falling number is a reason to look, not to block.
 
 The table lists only the files the tests load. The entries (`index.server.ts`, `index.client.tsx`), the client UI in
-`.tsx` files and modules imported only for their types are missing, so "all files" is not the coverage of the whole
-plugin. The opt-in Review Relay real-binary test, which also exercises `watcher.ts`, does not run under coverage.
+`.tsx` files, and modules no test imports or that are imported only for their types are missing, so "all files" is not
+the coverage of the whole plugin. The opt-in Review Relay real-binary test, which also exercises `watcher.ts`, does
+not run under coverage.
 
-Baseline on 2026-12-19, Node 24 in CI, commit 30ffe1b:
+Baseline on 2026-12-19, from CI on Node 24.24.0, for the plugin sources at commit 30ffe1b:
 
 | Plugin | Lines | Branches | Functions | Source files no test loads |
 | --- | --- | --- | --- | --- |
@@ -61,7 +63,8 @@ A plugin with runtime dependencies needs a `build` step in its `paseo-plugin.jso
 
 1. Create it with `paseo plugin init plugins/<id>`.
 2. Replace its `tsconfig.json` with one like the other plugins', which extends `../../tsconfig.base.json`. In its
-   `package.json`, set `"private": true` and the root's `license`, and add the `typecheck` and `test` scripts.
+   `package.json`, set `"private": true` and the root's `license`, and add the `typecheck`, `test` and `coverage`
+   scripts.
 3. Add a `CHANGELOG.md` like the other plugins', with an `Unreleased` section and a dated section for its first version.
 4. Run `npm install` at the root and commit `package-lock.json`; `npm ci` fails without it.
 5. Add `dev/docs/<id>/README.md`, with an empty list of decision records, and list the plugin in
@@ -139,7 +142,8 @@ These are set on GitHub, not in files. Change them only together with this secti
 
 - Pull requests can only be squash-merged, with the pull request title as the subject.
 - `main` cannot be pushed to directly, force-pushed or deleted. A pull request needs the `check` and
-  `conventional commits` checks to pass; no approval is required. The macOS and real-binary jobs are not required.
+  `conventional commits` checks to pass; no approval is required. The macOS, real-binary and coverage jobs are not
+  required.
 - Tags matching `*-v*` cannot be moved or deleted, by anyone, and only repository admins can create them.
 - Private vulnerability reporting and Dependabot alerts are on.
 

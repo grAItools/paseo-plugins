@@ -147,7 +147,7 @@ export function validatePlugins(root, onlyId) {
         problems.push(`${display}: package.json license does not match the root package`);
       }
       if (version === null || !SEMVER.test(version)) problems.push(`${display}: package.json version is not SemVer`);
-      for (const script of ["typecheck", "test"]) {
+      for (const script of ["typecheck", "test", "coverage"]) {
         if (typeof packageJson.scripts?.[script] !== "string" || packageJson.scripts[script].length === 0) {
           problems.push(`${display}: package.json has no ${script} script`);
         }
