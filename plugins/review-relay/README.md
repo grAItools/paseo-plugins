@@ -68,7 +68,7 @@ running attach keeps its binary until it exits: after updating Review Relay, rel
 
 The plugin's settings show these four places under "Binary lookup", what each one holds on the daemon machine, and
 which binary the plugin uses, so you can see whether you need the download at all. Opening the settings runs
-`review-relay version` on the binary found in each place.
+`review-relay version` on the binaries in each place, up to the first one that answers, as the lookup does.
 
 When no binary is found, `/review-relay install` in an agent or the button in the plugin's settings downloads the
 unmodified `review-relay` from [Review Relay's GitHub releases](https://github.com/statiolake/review-relay) into the

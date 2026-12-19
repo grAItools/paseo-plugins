@@ -465,3 +465,34 @@ test("on an unsupported platform the extension place says there is no build for 
     assert.equal(report.used, "path");
   });
 });
+
+test("in one place, a binary that does not run is passed over for the next one that does", async () => {
+  await withTempDir(async (dir) => {
+    const broken = path.join(dir, "path-a", "review-relay");
+    const working = path.join(dir, "path-b", "review-relay");
+    await writeFake(broken);
+    await writeFake(working);
+    const report = await inspectAndFind(
+      baseOptions(dir, {
+        downloadBinDir: noDownloads(dir),
+        envPath: [path.dirname(broken), path.dirname(working)].join(path.delimiter),
+        runVersion: async (file) => {
+          if (file === broken) throw new Error("permission denied");
+          return "review-relay 0.12.0";
+        },
+      }),
+    );
+    assert.equal(report.used, "path");
+    assert.deepEqual(
+      [report.locations[3]!.state, report.locations[3]!.path, report.locations[3]!.version],
+      ["found", working, "0.12.0"],
+    );
+  });
+});
+
+test("an empty PATH is reported as such", async () => {
+  await withTempDir(async (dir) => {
+    const report = await inspectAndFind(baseOptions(dir, { downloadBinDir: noDownloads(dir), envPath: "" }));
+    assert.deepEqual([report.locations[3]!.state, report.locations[3]!.detail], ["missing", "PATH is empty"]);
+  });
+});

@@ -29,8 +29,9 @@ settings, not the server's cached copy, so a path saved a moment earlier is the 
 
 ## Consequences
 
-- Opening the settings screen runs `review-relay version` on at most one binary per place, up to four. The lookup
-  already ran `version` on connect and send; the screen now runs it too, and only while it is open.
+- Opening the settings screen runs `review-relay version` in every place, on each binary there up to the first one that
+  answers, as the lookup does in the places it reaches. The lookup already ran `version` on connect and send; the
+  screen now runs it in every place, and only when it is opened or refreshed.
 - When the first binary that runs is too old, the screen says so and names the fix. A download fixes it only when that
   binary is on `PATH`, since downloads come before `PATH`.
 - The paths are on the daemon's machine, which the screen says.

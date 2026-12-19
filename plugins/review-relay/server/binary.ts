@@ -271,8 +271,8 @@ export async function findBinary(options: FindBinaryOptions): Promise<BinaryLook
 
 /**
  * What the settings screen shows: every source of the lookup, in order, each with the first
- * candidate in it that runs (or why none does), and the binary the lookup uses. It runs `version`
- * on one binary per source at most, so the screen can show whether a download is needed.
+ * candidate in it that runs (or why none does), and the binary the lookup uses. In each source it
+ * runs `version` on the candidates in order and stops at the first that answers, as the lookup does.
  */
 export async function inspectBinaryLocations(options: FindBinaryOptions): Promise<BinaryLocations> {
   const locations: BinaryLocation[] = [];

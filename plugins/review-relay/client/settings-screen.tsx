@@ -44,7 +44,7 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
   const save = (patch: Partial<Settings>) =>
     void settings
       .save({ ...values, ...patch }, revision)
-      .then(() => queryClient.invalidateQueries({ queryKey: LOCATIONS_KEY }));
+      .then((saved) => (saved ? queryClient.invalidateQueries({ queryKey: LOCATIONS_KEY }) : undefined));
   return (
     <>
       {settings.saveError ? <SettingsRow label="Not saved" error={String(settings.saveError)} /> : null}
@@ -85,9 +85,16 @@ function describeLocation(location: BinaryLocation): string {
     case "unset":
       return "Not set.";
     case "missing":
-      return location.where === "PATH"
-        ? `Not found: ${location.detail ?? "not on PATH"}.`
-        : `Not found in ${location.where}${location.detail ? `: ${location.detail}` : ""}.`;
+      switch (location.source) {
+        case "path":
+          return `Not found: ${location.detail ?? "not on PATH"}.`;
+        case "download":
+          return `Nothing downloaded yet in ${location.where}.`;
+        case "extension":
+          return location.detail ? `Not found: ${location.detail} (${location.where}).` : `Nothing at ${location.where}.`;
+        case "setting":
+          return `Nothing at ${location.where}.`;
+      }
   }
 }
 
