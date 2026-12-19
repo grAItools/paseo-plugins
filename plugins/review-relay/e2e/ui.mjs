@@ -103,10 +103,6 @@ async function main() {
   const first = await pill("^Review · \\d+ waiting$");
   check("1 the pill shows for the connected agent", first?.text === "Review · 0 waiting", first?.text ?? "no pill");
   check("1 the pill's label is not cut", first && !first.cut);
-  // The row can render a moment after the pill.
-  const rows = await until("chat rows", async () => (await browser.text()).includes("Connected to Review Relay at"), 15_000, 500)
-    .catch(() => false);
-  check("1 the plugin's chat rows render", rows && !(await browser.text()).includes("Plugin timeline item unavailable"));
 
   // The pill can re-render under the first click as the agent's turn ends: press again if no popover.
   let popover = null;
@@ -124,6 +120,22 @@ async function main() {
   check("3 pressing Review switches the mode", reviewing?.text === "Review · 0 pending" && (await rpc("review.status", { agentId: a })).mode === "review",
     reviewing?.text ?? "no pending label");
   check("3 the pill's label is not cut", reviewing && !reviewing.cut);
+  // The plugin's renderer draws its rows. This row follows the agent's last reply, so it stays in
+  // view; the connect row follows the start message, inside the agent's turn, and an answered turn
+  // folds everything before its reply behind a summary row (facts.md, "Folded turns").
+  const shown = async () => (await browser.text()).includes("Review started: comments are held until you submit.");
+  const row = await until("the plugin's chat row", shown, 15_000, 500).catch(() => false);
+  const fallback = (await browser.text()).includes("Plugin timeline item unavailable");
+  let rowEvidence = "";
+  if (!row || fallback) {
+    // Keep what tells a slow render from a row the chat never drew: the screen, and whether the
+    // daemon's timeline holds the row.
+    await browser.screenshot(path.join(shots, "chat-row-failed.png")).catch(() => undefined);
+    const items = JSON.stringify((await c.fetchAgentTimeline(a)) ?? null);
+    rowEvidence = `row ${row ? "shown" : "not shown"}; fallback ${fallback ? "shown" : "not shown"}; `
+      + `the daemon's timeline ${items.includes("Review started: comments are held") ? "holds" : "lacks"} the row`;
+  }
+  check("3 the plugin's chat rows render", row && !fallback, rowEvidence);
 
   const before = (await notifications(a)).length;
   await comment(repo, "ui held comment", 0);

@@ -146,9 +146,10 @@ the `ws` package already in `node_modules`, no browser download, no Playwright).
 - the connect RPC succeeds;
 - the app asks to allow the plugin, and the test allows it;
 - the pill shows `Review · 0 waiting` and its label isn't cut;
-- the plugin's chat rows render;
 - the popover opens with the Immediate | Review switch and no send button;
 - pressing Review gives `Review · 0 pending` and the server reports Review mode, and that label isn't cut;
+- the plugin's chat rows render: the "Review started" row, written after the agent's last reply. Until 0.4.0 the test
+  checked the connect row, which a finished turn folds away ([facts](facts.md#folded-turns));
 - a comment posted then is held (`Review · 1 pending`, "Submit review (1)", nothing sent);
 - Submit review sends it and returns to Immediate;
 - pressing Immediate with a held comment submits it;
@@ -156,7 +157,8 @@ the `ws` package already in `node_modules`, no browser download, no Playwright).
 - the plugin's settings page answers under "Binary lookup" with the configured binary and "No download is needed", with
   the places folded, and "Show" lists all four, the setting marked in use (0.4.0).
 
-It passed 13/13 for 0.3.0 and 14/14 for 0.4.0. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares
+It passed 13/13 for 0.3.0 and 14/14 for 0.4.0. On a failed chat-row check it saves `chat-row-failed.png` and says
+whether the daemon's timeline holds the row. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares
 `run.mjs`'s lock, so the two never run at once. On failure it keeps the test folder with screenshots in its `ui/`
 subfolder; with `REVIEW_RELAY_UI_SHOTS=<folder>` it writes them there instead, and they stay after a passing run. Exit
 codes: 0 all passed, 1 a failure or a process left running, 3 another run active.
