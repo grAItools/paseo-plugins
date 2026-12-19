@@ -1,6 +1,6 @@
 # 0019. Show the viewer in a pane: the binary's own page in an `HtmlFrame`, bridged over plugin RPC
 
-- Status: Accepted (not built yet; planned for 0.4.0)
+- Status: Accepted (not built yet; planned for 0.5.0, moved from 0.4.0)
 - Date: 2026-12-17
 
 ## Context
@@ -34,6 +34,6 @@ the host, which passes them to plugin RPCs and a subscription that reach the vie
 ## Consequences
 
 - The design, its risks and the spike still to do (rendering in the real app, and on phones) are in
-  [roadmap.md](../roadmap.md#040-viewer-pane).
+  [roadmap.md](../roadmap.md#050-viewer-pane).
 - The page depends on the viewer's HTML layout; a renamed asset breaks inlining, which must fail loudly and fall back to
   the browser tab.

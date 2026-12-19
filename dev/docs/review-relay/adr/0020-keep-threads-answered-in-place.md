@@ -14,7 +14,7 @@ answers in its chat, never in the review.
 
 Keep our model, with threads answered in place, because that is what makes VS Code show the agent's replies. Take from
 DevHub only what adds no state to the plugin: the theme handed to the page, and a chip naming the connected agent, both
-for the viewer pane ([roadmap](../roadmap.md#040-viewer-pane)).
+for the viewer pane ([roadmap](../roadmap.md#050-viewer-pane)).
 
 ## Alternatives
 

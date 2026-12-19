@@ -1,4 +1,4 @@
-Connects a Paseo agent to a Review Relay review, so the comment threads you write in the middle of the code reach the agent, and its answers appear in place. Needs Paseo 0.21.3 or later and Review Relay 0.11.0.
+Connects a Paseo agent to a Review Relay review, so the comment threads you write in the middle of the code reach the agent, and its answers appear in place. Needs Paseo 0.21.6 or later and Review Relay 0.11.0.
 
 Review Relay keeps one review per workspace root. VS Code (through the Review Relay extension, for example in paseo-vscode), the Review Relay web viewer and the `review-relay` command line all join the same review. Run `/review-relay` in an agent to connect it to the review of its working directory. From then on, each comment you add or edit is sent to the agent at once, as in GitHub's single comments; or you start a review, and the comments are held until you submit it. The agent reads the threads with the `review-relay` command, changes the code if asked, and replies in the same threads. Messages are queued, so they never interrupt a running turn.
 

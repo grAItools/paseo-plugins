@@ -2,7 +2,7 @@
 
 Work that is designed or offered but not built. Each item names where its decision is recorded.
 
-## 0.4.0: viewer pane
+## 0.5.0: viewer pane
 
 **Goal.** The review viewer opens as a pane in the workspace, from the "+" menu and `/review-relay view`, instead of a
 browser tab. It must also work when the app runs on another machine than the daemon (web app, phone). Decided in [ADR

@@ -249,7 +249,7 @@ repository, reached from Node.
 - **Size.** `/v1/view` of a new 20,000-line file is 2.1 MB, about half of `HtmlFrame`'s 4 MB per message. The bridge
   splits larger answers into chunks.
 
-**Rendering half.** Not done: it needs the real app ([roadmap](roadmap.md#040-viewer-pane)).
+**Rendering half.** Not done: it needs the real app ([roadmap](roadmap.md#050-viewer-pane)).
 
 ### Held after Stop
 

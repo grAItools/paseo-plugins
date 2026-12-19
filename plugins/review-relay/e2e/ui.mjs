@@ -59,8 +59,10 @@ const pill = (pattern) => until(`pill /${pattern}/`, () => browser.find(pattern)
 
 async function main() {
   env = new TestEnv();
-  shots = path.join(env.T, "ui");
-  mkdirSync(shots);
+  // REVIEW_RELAY_UI_SHOTS names a folder that keeps the screenshots after the run; by default they
+  // live in the test folder, which is deleted unless a check fails.
+  shots = process.env.REVIEW_RELAY_UI_SHOTS || path.join(env.T, "ui");
+  mkdirSync(shots, { recursive: true });
   const repo = env.repo("repo");
   // The daemon serves the web app itself, from its own address.
   writeFileSync(path.join(env.home, "config.json"), JSON.stringify({ version: 1, features: { webUi: { enabled: true } } }));
@@ -163,6 +165,36 @@ async function main() {
   await browser.click("^Disconnect$");
   const gone = await until("pill gone", async () => !(await browser.find("^Review · ")), 20_000, 500).catch(() => false);
   check("7 Disconnect removes the pill", gone && !(await rpc("review.status", { agentId: a })).connected);
+
+  // The plugin's settings screen: the binary lookup answers with the configured binary, and "Show"
+  // lists the four places, that one marked in use.
+  await browser.navigate(`http://${env.listen}/settings/hosts/${serverId}/plugins/review-relay`);
+  const lookupText = async () => {
+    const text = await browser.text();
+    const start = text.indexOf("Binary lookup");
+    const end = text.indexOf("Download Review Relay", start);
+    return start >= 0 && end > start ? text.slice(start, end) : "";
+  };
+  const folded = await until("binary lookup", async () => {
+    const text = await lookupText();
+    return /Uses review-relay \d+\.\d+\.\d+/.test(text) ? text : null;
+  }, 30_000, 500).catch(() => "");
+  await browser.screenshot(path.join(shots, "settings.png"));
+  let listed = "";
+  if (folded && (await browser.find("^Show$"))) {
+    await browser.click("^Show$");
+    listed = await until("the places", async () => {
+      const text = await lookupText();
+      return text.includes("4. The daemon's PATH:") ? text : null;
+    }, 10_000, 300).catch(() => "");
+    await browser.screenshot(path.join(shots, "settings-places.png"));
+  }
+  check("8 the settings answer with the configured binary, and Show lists the four places",
+    folded.includes(`${REVIEW_RELAY_BINARY}, from the binary path setting. No download is needed.`) &&
+      !folded.includes("1. The binary path setting:") &&
+      listed.includes(`1. The binary path setting: `) && listed.includes(`at ${REVIEW_RELAY_BINARY} (in use)`) &&
+      listed.includes("4. The daemon's PATH:"),
+    (listed || folded).replace(/\s+/g, " ") || "no Binary lookup section");
 }
 
 // Ctrl+C or a kill would skip `finally`: turn either into a failure, so the cleanup still runs.

@@ -24,7 +24,7 @@ Each claim is marked **[measured]** (read from help text, type files or files on
 - [measured] The listen address is `daemon.listen` in `<home>/config.json`; the user's is `127.0.0.1:6767`. The same file has `daemon.relay.enabled`, `daemon.mcp.injectIntoAgents`, `pluginsEnabled` and `plugins.<id>`.
 - [assumed] A fresh home with its own `config.json` (another port, relay off) starts a second daemon that doesn't conflict with the desktop-managed one. The pid file, sockets and database are per home: `~/.paseo/paseo.pid` and `paseo.db` are measured; nothing outside the home is known to be shared.
 - [measured] `/run/user/1000/paseo-vscode-1000.sock` exists, per user and not per home. It belongs to paseo-vscode, so the test home installs only review-relay.
-- [measured] `@getpaseo/client` 0.21.3 is in `node_modules` only as a dependency of `@getpaseo/plugin`, not declared by us. Its `./node` export has `createHostClient(connection, config)`, which returns a `DaemonClient`. Its `localCredential` transport option "reads the credential of the daemon on this machine listening on `listen`". `DaemonClientCore.invokePluginRpc(pluginId, method, input)` (`daemon-client-core.d.ts:1750`) calls a plugin RPC, and `fetchAgentTimeline` reads an agent's timeline.
+- [measured] `@getpaseo/client` 0.21.3 (0.21.6 since 0.4.0) is in `node_modules` only as a dependency of `@getpaseo/plugin`, not declared by us; `e2e/lib.mjs` imports it by name, since npm may place it under the plugin. Its `./node` export has `createHostClient(connection, config)`, which returns a `DaemonClient`. Its `localCredential` transport option "reads the credential of the daemon on this machine listening on `listen`". `DaemonClientCore.invokePluginRpc(pluginId, method, input)` (`daemon-client-core.d.ts:1750`) calls a plugin RPC, and `fetchAgentTimeline` reads an agent's timeline.
 - [assumed] How the local credential is found for a home other than `~/.paseo` (`<home>/local-credential` exists in the user's home).
 - [measured] The plugin's binary lookup reads `$PASEO_HOME/plugin-data/paseo-vscode/extensions/extensions.json`, which the test home won't have. So the test sets the `binaryPath` setting to `~/.local/bin/review-relay` (0.12.0).
 - [measured] Review Relay keeps review state under `$XDG_CONFIG_HOME/review-relay/workspaces/` and descriptors under `$TMPDIR`. An earlier delegated test damaged the user's review data because it did not redirect these.
@@ -141,7 +141,7 @@ its own home and port, with `features.webUi.enabled` in its `config.json`, so th
 the daemon's own address. One Claude Haiku agent is connected.
 
 It drives that app in headless Firefox over WebDriver BiDi (`e2e/browser.mjs`: Firefox's own `--remote-debugging-port`,
-the `ws` package already in `node_modules`, no browser download, no Playwright). Its 13 checks, in order:
+the `ws` package already in `node_modules`, no browser download, no Playwright). Its 14 checks, in order:
 
 - the connect RPC succeeds;
 - the app asks to allow the plugin, and the test allows it;
@@ -152,11 +152,14 @@ the `ws` package already in `node_modules`, no browser download, no Playwright).
 - a comment posted then is held (`Review · 1 pending`, "Submit review (1)", nothing sent);
 - Submit review sends it and returns to Immediate;
 - pressing Immediate with a held comment submits it;
-- Disconnect removes the pill.
+- Disconnect removes the pill;
+- the plugin's settings page answers under "Binary lookup" with the configured binary and "No download is needed", with
+  the places folded, and "Show" lists all four, the setting marked in use (0.4.0).
 
-It passed 13/13. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares `run.mjs`'s lock, so the two never
-run at once. On failure it keeps the test folder with screenshots in its `ui/` subfolder. Exit codes: 0 all passed,
-1 a failure or a process left running, 3 another run active.
+It passed 13/13 for 0.3.0 and 14/14 for 0.4.0. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares
+`run.mjs`'s lock, so the two never run at once. On failure it keeps the test folder with screenshots in its `ui/`
+subfolder; with `REVIEW_RELAY_UI_SHOTS=<folder>` it writes them there instead, and they stay after a passing run. Exit
+codes: 0 all passed, 1 a failure or a process left running, 3 another run active.
 
 The harness now picks the Paseo app mount that is actually running (after an app update the old mount can linger), and
 finds the CLI before creating its temp folder.

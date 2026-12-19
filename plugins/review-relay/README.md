@@ -2,7 +2,7 @@
 
 A [Paseo](https://paseo.sh) plugin that connects an agent to a [Review Relay](https://github.com/statiolake/review-relay)
 review. You write comment threads in the middle of the code, in VS Code or in the Review Relay viewer; the agent is
-told about them, answers in the same threads, and you see the answers in place. Requires Paseo 0.21.3 or later and
+told about them, answers in the same threads, and you see the answers in place. Requires Paseo 0.21.6 or later and
 Review Relay 0.11.0 or later.
 
 ## Use
@@ -88,8 +88,8 @@ find the same review. The popover shows the daemon's value.
 |---|---|---|
 | Binary path | empty | An explicit path to `review-relay` |
 
-Below it, "Binary lookup" shows the places the plugin looks and what it finds there; "Check again" runs the lookup
-again.
+Below it, "Binary lookup" shows the binary the plugin uses and whether a download is needed; "Check again" runs the
+lookup again, and "Show" lists the four places and what each holds.
 
 The send mode is chosen per agent in the pill, not here. 0.2's mode and timing settings are ignored.
 
@@ -146,5 +146,6 @@ The same harness serves the app from the test daemon (`features.webUi.enabled`);
 WebDriver BiDi, with no browser download. With one Haiku agent connected, it checks that the plugin is allowed, the
 pill shows and its label isn't cut, the chat rows render, the popover's switch puts the agent in Review mode, a
 comment is held and counted, Submit review sends it and returns to Immediate, pressing Immediate submits a held comment
-too, and Disconnect removes the pill. It also needs Firefox on `PATH`. Run it with `run.mjs`, whose lock it shares.
-On failure it keeps the test folder, with screenshots in `ui/`. Exit codes as above, without 2.
+too, Disconnect removes the pill, and the settings page shows the binary lookup. It also needs Firefox on `PATH`. Run
+it with `run.mjs`, whose lock it shares. On failure it keeps the test folder, with screenshots in `ui/`;
+`REVIEW_RELAY_UI_SHOTS=<folder>` keeps them there even when it passes. Exit codes as above, without 2.

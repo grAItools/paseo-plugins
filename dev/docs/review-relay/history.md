@@ -473,13 +473,13 @@ Designed 2026-12-17 and reviewed and approved in two rounds ([reviews.md](review
 3. **Binary download.** With the user's consent, the plugin installs a pinned `review-relay` when none is found. The
    download is checked against SHA-256 hashes kept in the source.
 
-The viewer pane moved to 0.4.0 and is not started ([roadmap.md](roadmap.md#040-viewer-pane)); 0.3.0 became the send
+The viewer pane moved to 0.4.0 and is not started ([roadmap.md](roadmap.md#050-viewer-pane)); 0.3.0 became the send
 modes.
 
 ### The 0.2 design as planned
 
 The 0.2 plan's sections on the pane's options, the agent tools, the download, its decisions and DevHub, as written on
-2026-12-17. The pane's design is in [roadmap.md](roadmap.md#040-viewer-pane); the decisions are ADRs 0016 to 0020.
+2026-12-17. The pane's design is in [roadmap.md](roadmap.md#050-viewer-pane); the decisions are ADRs 0016 to 0020.
 
 #### Viewer pane options
 
