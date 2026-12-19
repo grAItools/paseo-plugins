@@ -1,6 +1,6 @@
 # grAItools Claude Enhancements
 
-A [Paseo](https://paseo.sh) plugin for Claude Code agents. Requires Paseo 0.19.3 or later. Both features are off
+A [Paseo](https://paseo.sh) plugin for Claude Code agents. Requires Paseo 0.21.6 or later. Both features are off
 until you turn them on in the plugin's settings screen (Settings → Plugins).
 
 **Entrypoint label**: starts Claude Code with `CLAUDE_CODE_ENTRYPOINT=Paseo`. Anthropic has not said whether custom

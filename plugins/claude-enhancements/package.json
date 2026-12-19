@@ -10,7 +10,7 @@
     "coverage": "node --test --experimental-test-coverage \"server/*.test.ts\""
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.19.3",
+    "@getpaseo/plugin": "0.21.6",
     "@tanstack/react-query": "^5.108.7",
     "@types/node": "^24.19.5",
     "@types/react": "~19.2.0",
