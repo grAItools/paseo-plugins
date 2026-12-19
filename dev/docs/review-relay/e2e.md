@@ -141,7 +141,7 @@ its own home and port, with `features.webUi.enabled` in its `config.json`, so th
 the daemon's own address. One Claude Haiku agent is connected.
 
 It drives that app in headless Firefox over WebDriver BiDi (`e2e/browser.mjs`: Firefox's own `--remote-debugging-port`,
-the `ws` package already in `node_modules`, no browser download, no Playwright). Its 13 checks, in order:
+the `ws` package already in `node_modules`, no browser download, no Playwright). Its 14 checks, in order:
 
 - the connect RPC succeeds;
 - the app asks to allow the plugin, and the test allows it;
@@ -152,11 +152,14 @@ the `ws` package already in `node_modules`, no browser download, no Playwright).
 - a comment posted then is held (`Review · 1 pending`, "Submit review (1)", nothing sent);
 - Submit review sends it and returns to Immediate;
 - pressing Immediate with a held comment submits it;
-- Disconnect removes the pill.
+- Disconnect removes the pill;
+- the plugin's settings page shows "Binary lookup", with the configured binary in use, found in place 1, and all four
+  places listed (0.4.0).
 
-It passed 13/13. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares `run.mjs`'s lock, so the two never
-run at once. On failure it keeps the test folder with screenshots in its `ui/` subfolder. Exit codes: 0 all passed,
-1 a failure or a process left running, 3 another run active.
+It passed 13/13 for 0.3.0 and 14/14 for 0.4.0. It needs Firefox on `PATH` beyond what `run.mjs` needs. It shares
+`run.mjs`'s lock, so the two never run at once. On failure it keeps the test folder with screenshots in its `ui/`
+subfolder; with `REVIEW_RELAY_UI_SHOTS=<folder>` it writes them there instead, and they stay after a passing run. Exit
+codes: 0 all passed, 1 a failure or a process left running, 3 another run active.
 
 The harness now picks the Paseo app mount that is actually running (after an app update the old mount can linger), and
 finds the CLI before creating its temp folder.

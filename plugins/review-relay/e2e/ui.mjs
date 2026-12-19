@@ -59,8 +59,10 @@ const pill = (pattern) => until(`pill /${pattern}/`, () => browser.find(pattern)
 
 async function main() {
   env = new TestEnv();
-  shots = path.join(env.T, "ui");
-  mkdirSync(shots);
+  // REVIEW_RELAY_UI_SHOTS names a folder that keeps the screenshots after the run; by default they
+  // live in the test folder, which is deleted unless a check fails.
+  shots = process.env.REVIEW_RELAY_UI_SHOTS || path.join(env.T, "ui");
+  mkdirSync(shots, { recursive: true });
   const repo = env.repo("repo");
   // The daemon serves the web app itself, from its own address.
   writeFileSync(path.join(env.home, "config.json"), JSON.stringify({ version: 1, features: { webUi: { enabled: true } } }));
@@ -163,6 +165,19 @@ async function main() {
   await browser.click("^Disconnect$");
   const gone = await until("pill gone", async () => !(await browser.find("^Review · ")), 20_000, 500).catch(() => false);
   check("7 Disconnect removes the pill", gone && !(await rpc("review.status", { agentId: a })).connected);
+
+  // The plugin's settings screen: the binary lookup shows the configured binary as the one in use.
+  await browser.navigate(`http://${env.listen}/settings/hosts/${serverId}/plugins/review-relay`);
+  const lookup = await until("binary lookup", async () => {
+    const text = await browser.text();
+    return text.includes("Binary lookup") && /Uses review-relay \d+\.\d+\.\d+/.test(text) ? text : null;
+  }, 30_000, 500).catch(() => null);
+  await browser.screenshot(path.join(shots, "settings.png"));
+  const section = lookup ? lookup.slice(lookup.indexOf("Binary lookup"), lookup.indexOf("Binary lookup") + 600) : "";
+  check("8 the settings show the binary lookup, with the configured binary in use",
+    section.includes("1. Binary path setting (in use)") && section.includes(REVIEW_RELAY_BINARY) &&
+      section.includes("4. The daemon's PATH"),
+    section.replace(/\s+/g, " ") || "no Binary lookup section");
 }
 
 // Ctrl+C or a kill would skip `finally`: turn either into a failure, so the cleanup still runs.

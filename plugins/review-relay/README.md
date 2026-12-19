@@ -146,5 +146,6 @@ The same harness serves the app from the test daemon (`features.webUi.enabled`);
 WebDriver BiDi, with no browser download. With one Haiku agent connected, it checks that the plugin is allowed, the
 pill shows and its label isn't cut, the chat rows render, the popover's switch puts the agent in Review mode, a
 comment is held and counted, Submit review sends it and returns to Immediate, pressing Immediate submits a held comment
-too, and Disconnect removes the pill. It also needs Firefox on `PATH`. Run it with `run.mjs`, whose lock it shares.
-On failure it keeps the test folder, with screenshots in `ui/`. Exit codes as above, without 2.
+too, Disconnect removes the pill, and the settings page shows the binary lookup. It also needs Firefox on `PATH`. Run
+it with `run.mjs`, whose lock it shares. On failure it keeps the test folder, with screenshots in `ui/`;
+`REVIEW_RELAY_UI_SHOTS=<folder>` keeps them there even when it passes. Exit codes as above, without 2.
