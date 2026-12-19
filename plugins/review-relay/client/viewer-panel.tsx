@@ -142,7 +142,8 @@ export function ViewerPanel({ theme, layout, workspaceId, params, tab, navigatio
 
   // Older apps have no HtmlFrame (roadmap risk "App version"): say so; the browser tab stays
   // reachable through /review-relay view, which falls back to the viewer screen.
-  if (typeof ui.HtmlFrame !== "function") {
+  // HtmlFrame is a forwardRef component: an object, not a function. Missing means undefined.
+  if (ui.HtmlFrame == null) {
     return (
       <View style={styles.root}>
         <View style={styles.bar}>
