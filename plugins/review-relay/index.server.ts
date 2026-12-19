@@ -1,7 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
-import { defaultDownloadBinDir, defaultExtensionsJsonPath, findBinary, runVersionDefault } from "./server/binary.ts";
+import {
+  defaultDownloadBinDir,
+  defaultExtensionsJsonPath,
+  findBinary,
+  type FindBinaryOptions,
+  inspectBinaryLocations,
+  runVersionDefault,
+} from "./server/binary.ts";
 import { Connections } from "./server/connections.ts";
 import { GITHUB_RELEASES_BASE_URL, installPinned } from "./server/download.ts";
 import { type PaseoApi, paseoAgentPort } from "./server/paseo-ports.ts";
@@ -12,6 +19,7 @@ import type { Clock } from "./server/types.ts";
 import { Viewers } from "./server/viewer.ts";
 import { startWatcher } from "./server/watcher.ts";
 import {
+  binaryLocationsRpc,
   connectRpc,
   disconnectRpc,
   helloRpc,
@@ -54,16 +62,16 @@ export default function contribute(server: PluginServerContext) {
     ? hostOf(downloadBaseUrl)
     : "github.com/statiolake/review-relay";
 
-  const lookupBinary = () =>
-    findBinary({
-      settingPath: settings.binaryPath,
-      extensionsJsonPath: defaultExtensionsJsonPath(),
-      downloadBinDir: defaultDownloadBinDir(),
-      envPath: process.env.PATH,
-      platform: process.platform,
-      arch: process.arch,
-      runVersion: runVersionDefault,
-    });
+  const lookupOptions = (settingPath: string): FindBinaryOptions => ({
+    settingPath,
+    extensionsJsonPath: defaultExtensionsJsonPath(),
+    downloadBinDir: defaultDownloadBinDir(),
+    envPath: process.env.PATH,
+    platform: process.platform,
+    arch: process.arch,
+    runVersion: runVersionDefault,
+  });
+  const lookupBinary = () => findBinary(lookupOptions(settings.binaryPath));
   const agentPort = paseoAgentPort(getPaseo);
   const viewers = new Viewers();
   const connections = new Connections({
@@ -117,6 +125,11 @@ export default function contribute(server: PluginServerContext) {
     return connections.usage(agentId, arg);
   });
   server.handle(pinnedReleaseRpc, async () => ({ version: PIN.version, source: downloadSource }));
+  server.handle(binaryLocationsRpc, async () => {
+    // The stored settings, not the copy kept above: the screen asks again right after saving the path.
+    const state = await settingsStore.read().catch(() => null);
+    return inspectBinaryLocations(lookupOptions(state?.status === "ready" ? state.values.binaryPath : settings.binaryPath));
+  });
   server.handle(installRpc, async ({ agentId }, context) => {
     await take(context);
     try {

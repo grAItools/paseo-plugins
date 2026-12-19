@@ -66,6 +66,10 @@ The first of these that runs is used. If it is older than 0.11.0, the plugin ref
 which would mix versions. Each time `review-relay attach` restarts, the plugin looks for the binary again, so a
 running attach keeps its binary until it exits: after updating Review Relay, reload the plugin to switch at once.
 
+The plugin's settings show these four places under "Binary lookup", what each one holds on the daemon machine, and
+which binary the plugin uses, so you can see whether you need the download at all. Opening the settings runs
+`review-relay version` on the binary found in each place.
+
 When no binary is found, `/review-relay install` in an agent or the button in the plugin's settings downloads the
 unmodified `review-relay` from [Review Relay's GitHub releases](https://github.com/statiolake/review-relay) into the
 folder above. The archive is checked against the SHA-256 hash pinned in the plugin, and the binary must report the
@@ -83,6 +87,9 @@ find the same review. The popover shows the daemon's value.
 | Setting | Default | Meaning |
 |---|---|---|
 | Binary path | empty | An explicit path to `review-relay` |
+
+Below it, "Binary lookup" shows the places the plugin looks and what it finds there; "Check again" runs the lookup
+again.
 
 The send mode is chosen per agent in the pill, not here. 0.2's mode and timing settings are ignored.
 

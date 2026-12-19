@@ -42,3 +42,4 @@ changelog](../../../plugins/review-relay/CHANGELOG.md).
 | [0023](adr/0023-no-retry-timer.md) | No retry timer: a failed send shows in the pill and is resent on demand | Accepted |
 | [0024](adr/0024-mark-messages-unconfirmed-until-sent.md) | Store an unconfirmed mark with each message until its send succeeds | Accepted |
 | [0025](adr/0025-ui-smoke-test-in-headless-firefox.md) | Smoke-test the UI in headless Firefox over WebDriver BiDi | Accepted |
+| [0026](adr/0026-show-the-binary-lookup-in-the-settings.md) | Show the binary lookup in the settings | Accepted |
