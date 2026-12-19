@@ -9,7 +9,7 @@ changelog](../../../plugins/review-relay/CHANGELOG.md).
 - [facts.md](facts.md): what was read or measured about Paseo and Review Relay, F1 to F9 and later, with dates.
 - [e2e.md](e2e.md): the end-to-end test and the UI smoke test: isolation, steps, pass criteria and what the runs
   measured.
-- [roadmap.md](roadmap.md): designed or offered work not built yet, starting with the 0.4.0 viewer pane.
+- [roadmap.md](roadmap.md): designed or offered work not built yet, starting with the 0.5.0 viewer pane.
 - [history.md](history.md): what each version planned, tested and changed from its plan.
 - [reviews.md](reviews.md): the review logs of the plans and the code.
 
@@ -35,7 +35,7 @@ changelog](../../../plugins/review-relay/CHANGELOG.md).
 | [0016](adr/0016-only-the-daemon-talks-to-review-relay.md) | Keep the VS Code workflow, and let only the daemon's machine talk to Review Relay | Accepted |
 | [0017](adr/0017-agent-tools-for-connected-agents-only.md) | Give the agent tools to connected agents only | Accepted |
 | [0018](adr/0018-pinned-download-with-consent.md) | Download a pinned Review Relay release, only when the user asks | Accepted |
-| [0019](adr/0019-viewer-pane-over-plugin-rpc.md) | Show the viewer in a pane: the binary's own page in an `HtmlFrame`, bridged over plugin RPC | Accepted (not built yet; planned for 0.4.0) |
+| [0019](adr/0019-viewer-pane-over-plugin-rpc.md) | Show the viewer in a pane: the binary's own page in an `HtmlFrame`, bridged over plugin RPC | Accepted (not built yet; planned for 0.5.0) |
 | [0020](adr/0020-keep-threads-answered-in-place.md) | Keep threads answered in place; take only stateless ideas from DevHub | Accepted |
 | [0021](adr/0021-immediate-and-review-modes.md) | Send each comment at once, or hold them for a review, per agent | Accepted |
 | [0022](adr/0022-overall-comment-rides-along.md) | A change to the overall comment alone sends nothing | Accepted |

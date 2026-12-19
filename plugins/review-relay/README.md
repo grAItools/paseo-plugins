@@ -2,7 +2,7 @@
 
 A [Paseo](https://paseo.sh) plugin that connects an agent to a [Review Relay](https://github.com/statiolake/review-relay)
 review. You write comment threads in the middle of the code, in VS Code or in the Review Relay viewer; the agent is
-told about them, answers in the same threads, and you see the answers in place. Requires Paseo 0.21.3 or later and
+told about them, answers in the same threads, and you see the answers in place. Requires Paseo 0.21.6 or later and
 Review Relay 0.11.0 or later.
 
 ## Use

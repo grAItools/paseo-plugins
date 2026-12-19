@@ -3,13 +3,13 @@
     {
       "id": "GHSA-rfgr-cjwv-66j6",
       "package": "semver",
-      "reason": "Dev dependency only: semver 7.8.5 comes with @getpaseo/protocol under Review Relay's pinned @getpaseo/plugin 0.21.3, used for types and tests. The plugins ship as source and Paseo supplies its own SDK at runtime. Fixed by moving the SDK pin together with requirements.paseo.",
+      "reason": "Dev dependency only: semver 7.8.5 comes with @getpaseo/protocol under the plugins' pinned @getpaseo/plugin 0.21.6, used for types and tests. The plugins ship as source and Paseo supplies its own SDK at runtime. Fixed by moving the SDK pin together with requirements.paseo.",
       "reviewBy": "2027-03-18"
     },
     {
       "id": "GHSA-6jcc-5g8w-32mx",
       "package": "i18next",
-      "reason": "Dev dependency only: i18next 26.3.0 comes with Review Relay's pinned @getpaseo/plugin 0.21.3, used for types and tests. The plugins ship as source and Paseo supplies its own SDK at runtime. Fixed by moving the SDK pin together with requirements.paseo.",
+      "reason": "Dev dependency only: i18next 26.3.0 comes with the plugins' pinned @getpaseo/plugin 0.21.6, used for types and tests. The plugins ship as source and Paseo supplies its own SDK at runtime. Fixed by moving the SDK pin together with requirements.paseo.",
       "reviewBy": "2027-03-18"
     },
     {

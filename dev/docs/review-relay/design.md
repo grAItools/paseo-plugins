@@ -236,7 +236,7 @@ connected to when the call began. `commentId` must be a UUID. Writes are not ret
   buttons while one runs.
 - **Viewer:** `/review-relay view` starts a `review-relay --no-window` viewer, which the server keeps per root and view
   until the plugin stops, and a screen hands its URL to `navigation.openBrowser` (desktop app only). The planned pane is
-  in [roadmap.md](roadmap.md#040-viewer-pane).
+  in [roadmap.md](roadmap.md#050-viewer-pane).
 - **Settings screen:** `binaryPath`; "Binary lookup", which lists the places the lookup tries, what each holds and
   which binary the plugin uses, so a download is offered only when needed; and the download button.
 

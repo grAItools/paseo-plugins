@@ -6,10 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-19
+
 ### Added
 
 - The settings show where the plugin looks for `review-relay`, what it finds in each place and which binary it uses, so
   you can tell whether you need the download.
+
+### Changed
+
+- The minimum Paseo version is now 0.21.6 (was 0.21.3), the version the plugin is built and tested against.
 
 ### Fixed
 
@@ -82,7 +88,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   written to.
 - Paseo 0.21.3 or later is required.
 
-[Unreleased]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.3.0...main
+[Unreleased]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.4.0...main
+[0.4.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.3.0...review-relay-v0.4.0
 [0.3.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.2.0...review-relay-v0.3.0
 [0.2.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.1.2...review-relay-v0.2.0
 [0.1.2]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.1.1...review-relay-v0.1.2
