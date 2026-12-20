@@ -1,9 +1,25 @@
 # grAItools Review Relay
 
-A [Paseo](https://paseo.sh) plugin that connects an agent to a [Review Relay](https://github.com/statiolake/review-relay)
+A [Paseo](https://paseo.sh) plugin that connects an agent to a [Review
+Relay](https://github.com/statiolake/review-relay)
 review. You write comment threads in the middle of the code, in VS Code or in the Review Relay viewer; the agent is
 told about them, answers in the same threads, and you see the answers in place. Requires Paseo 0.21.6 or later and
 Review Relay 0.11.0 or later.
+
+## Where you review
+
+Every front end joins the same review of the workspace's git root, so you can mix them:
+
+- **Agent chat:** `/review-relay` connects the agent, and `/review-relay review`, `submit`, `off` and `view` control
+  it (see [Use](#use)). A pill above the composer shows the state.
+- **Review pane:** **Review** in the workspace's **+** or Ctrl+T tab menu, or `/review-relay view [files]`, opens the
+  Review Relay viewer as a tab beside the agent. It shows the branch's changes, or every file with `files`, with the
+  comment threads.
+- **VS Code:** in the VS Code tab of the [paseo-vscode](https://github.com/BrandonGillis/paseo-vscode) plugin, the
+  Review Relay extension shows the threads in the editor. Install the extension's VSIX from [Review Relay's GitHub
+  releases](https://github.com/statiolake/review-relay/releases), in the same version as the binary: copy it to the
+  daemon machine and use **Install from VSIX…** in the Extensions view's **…** menu. Open VSX has only 0.4.3, which
+  keeps a review of its own. This plugin then uses the extension's binary (see [Setup](#setup)).
 
 ## Use
 
@@ -12,9 +28,14 @@ Review Relay 0.11.0 or later.
 - `/review-relay review` starts a review: comments are held until you submit it. `/review-relay submit` sends them
   and returns to Immediate mode. `/review-relay off` disconnects. `/review-relay install` downloads the pinned Review
   Relay release (see Setup).
-- `/review-relay view` opens the review's web viewer in a Paseo browser tab of the workspace, showing everything the
-  branch changes, uncommitted work included. `/review-relay view files` shows every file instead. Browser tabs need
-  the desktop app.
+- `/review-relay view` opens the review as a workspace pane, showing everything the branch changes, uncommitted work
+  included. `/review-relay view files` shows every file instead. You can also choose **Review** from the workspace's
+  **+** or Ctrl+T tab menu. The pane follows Paseo's light or dark theme and shows the connected agent; press that chip
+  to open the agent where the app supports it. An empty chip tells you to run `/review-relay` in one.
+- The pane renews its viewer while open and reloads itself after a viewer failure, or you can press **Retry**. Its error
+  text names the failed startup, repository, asset layout or RPC step. On desktop, **Open in browser tab** is the
+  fallback, including on apps without `HtmlFrame`. Phones have no browser fallback, and phone rendering and input are
+  untested.
 - A pill above the composer shows `Review · N waiting` (Immediate mode), `Review · N pending` (Review mode, N =
   threads not yet sent), `Review · offline`, `Review · on hold` or `Review · failed`. Its popover shows the root, the
   binary and its version, the daemon's `TMPDIR`, and has an Immediate | Review switch, "Submit review" (or "Send"
@@ -96,9 +117,12 @@ The send mode is chosen per agent in the pill, not here. 0.2's mode and timing s
 ## What it touches
 
 For each connected root it runs `review-relay attach` on the daemon machine and reads the review through it. It stores
-the threads it has already sent, and the agent's send mode, in the agent's metadata in Paseo (`reviewRelay`). It writes to the review only through
-a connected agent's `review_relay_*` tools, as that agent, and sends nothing elsewhere. Archived agents and workspaces are never written to. `/review-relay view` starts a
-`review-relay --no-window` viewer per root and view, listening on 127.0.0.1 only; viewers run until the plugin stops.
+the threads it has already sent, and the agent's send mode, in the agent's metadata in Paseo (`reviewRelay`). Agent
+writes go only through a connected agent's `review_relay_*` tools, as that agent. The pane writes the comments you type
+there as human comments. The plugin sends nothing elsewhere.
+Archived agents and workspaces are never written to. The pane starts a `review-relay --no-window` viewer per root and
+view, listening on 127.0.0.1 only. It stops when no pane lease or desktop browser hold remains; renewals are 30 seconds
+apart and a lease expires after 90 seconds without one.
 
 ## Develop
 
@@ -128,8 +152,10 @@ It starts a second Paseo daemon with its own home, port, `TMPDIR` and `XDG_CONFI
 folder, installs this working tree there, and drives the plugin and four Claude Haiku agents through its
 RPCs: the 0.2 settings document, the download from a local server (a wrong checksum, then the real release), the
 commands, Immediate sending, the overall comment, Review mode and submit, the agent tools (reply and resolve), a merge
-into a queued message, a message held after Stop, an archived agent, and a closed agent after a restart. Your own daemon, agents and reviews are not touched. It needs the
-Paseo desktop app running (for its CLI), `~/.local/bin/review-relay`, a Claude login and access to GitHub (for the release archive), and takes 4 to 6
+into a queued message, a message held after Stop, an archived agent, and a closed agent after a restart. Your own
+daemon, agents and reviews are not touched. It needs the
+Paseo desktop app running (for its CLI), `~/.local/bin/review-relay`, a Claude login and access to GitHub (for the
+release archive), and takes 4 to 6
 minutes. Run it by hand, not in CI: before each release, and after each Paseo update.
 
 Exit codes: 0 all passed, 1 a failure or a process left running, 2 only inconclusive checks, 3 another
@@ -149,3 +175,18 @@ comment is held and counted, Submit review sends it and returns to Immediate, pr
 too, Disconnect removes the pill, and the settings page shows the binary lookup. It also needs Firefox on `PATH`. Run
 it with `run.mjs`, whose lock it shares. On failure it keeps the test folder, with screenshots in `ui/`;
 `REVIEW_RELAY_UI_SHOTS=<folder>` keeps them there even when it passes. Exit codes as above, without 2.
+
+The viewer pane test uses the same isolated daemon, app and browser harness:
+
+```bash
+nice node plugins/review-relay/e2e/pane.mjs
+```
+
+Its 18 checks cover opening the panel, rendering and theme, the agent chip and navigation, reopening with the slash
+command, killing the viewer process and recovering, keyboard and wheel actions, comments written and received through
+events, delivery to the connected agent, and a sharded 20,000-line response through both the RPC bridge and frame. Input
+uses real keys and wheel actions where headless Firefox delivers them, otherwise synthetic events proven by their
+effect; each result names the path used. It needs one Claude Haiku agent. It shares the other tests' lock and isolation
+rules; screenshots go to `pane/`, failure logs to `console.log`. Run `run.mjs`, `ui.mjs` and `pane.mjs` separately
+before release; none runs in CI. See
+[dev/docs/review-relay/e2e.md](../../dev/docs/review-relay/e2e.md#viewer-pane-test-050).

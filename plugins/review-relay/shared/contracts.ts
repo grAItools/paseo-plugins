@@ -1,4 +1,4 @@
-import { defineRpc, defineSettings } from "@getpaseo/plugin";
+import { defineRpc, defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const PLUGIN_ID = "review-relay";
@@ -132,11 +132,103 @@ export const installRpc = defineRpc({
   }),
 });
 
-/** Starts (or reuses) the review's web viewer and returns its URL, to open in a Paseo browser tab. */
+/**
+ * Starts (or reuses) the review's web viewer and returns its URL for a Paseo browser tab. The
+ * browser cannot renew a lease, so this viewer stays held until the plugin stops. Existing callers
+ * identify the review by agent; a workspace panel's browser fallback uses workspaceId instead.
+ */
 export const viewerRpc = defineRpc({
   name: "review.viewer",
-  input: AgentInput.extend({ kind: z.enum(["branch", "files"]) }),
+  input: z
+    .object({
+      agentId: z.string().min(1).optional(),
+      workspaceId: z.string().min(1).optional(),
+      kind: z.enum(["branch", "files"]),
+    })
+    .refine((input) => input.agentId !== undefined || input.workspaceId !== undefined, {
+      message: "agentId or workspaceId is required",
+    }),
   output: z.object({ ok: z.boolean(), url: z.string().optional(), error: z.string().optional() }),
+});
+
+/** The viewer's view kinds, shared by the pane's RPCs and subscription. */
+export const ViewerKind = z.enum(["branch", "files"]);
+export type ViewerKind = z.infer<typeof ViewerKind>;
+
+const ViewerTarget = z.object({ workspaceId: z.string().min(1), kind: ViewerKind });
+
+/** The agent currently connected to the review root, or null when nobody is connected. */
+export const ViewerAgent = z.object({ id: z.string().min(1), title: z.string().min(1) });
+export type ViewerAgent = z.infer<typeof ViewerAgent>;
+
+/**
+ * The viewer's page as one HTML string, for a pane's `HtmlFrame` (ADR 0019). The server starts or
+ * reuses the viewer for the workspace's review root, fetches `/` and the four files it names, and
+ * inlines them (the icon as a `data:` URL) with a shim script before `app.js`.
+ */
+export const viewerPageRpc = defineRpc({
+  name: "review.viewer.page",
+  /** A page call acquires a new 90-second lease or recovers an expired one. */
+  input: ViewerTarget.extend({ leaseId: z.string().min(1).max(200) }),
+  output: z.object({
+    ok: z.boolean(),
+    /** The whole page, about 220 KB. */
+    html: z.string().optional(),
+    /** The root's connected agent when the page was built. */
+    agent: ViewerAgent.nullable().optional(),
+    error: z.string().optional(),
+  }),
+});
+
+/** Renews a pane lease every 30 seconds, or releases it when the pane unmounts. */
+export const viewerLeaseRpc = defineRpc({
+  name: "review.viewer.lease",
+  input: ViewerTarget.extend({
+    leaseId: z.string().min(1).max(200),
+    action: z.enum(["renew", "release"]),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    /** False after renewal when the viewer went away; the panel reacquires it through page. */
+    running: z.boolean().optional(),
+    error: z.string().optional(),
+  }),
+});
+
+/** One `/v1` request forwarded to the viewer (the page's own traffic, bridged over plugin RPC). */
+export const viewerRequestRpc = defineRpc({
+  name: "review.viewer.request",
+  input: ViewerTarget.extend({
+    method: z.enum(["GET", "PUT", "POST", "PATCH", "DELETE"]),
+    /** Path with query, always starting `/v1/`. */
+    path: z.string().min(1),
+    /** The JSON body the page sent, if any. */
+    body: z.unknown().optional(),
+  }),
+  output: z.object({
+    /** The viewer's HTTP status; a bridge failure itself is an RPC error. */
+    status: z.number().int(),
+    /** The viewer's answer body: parsed JSON when it is JSON, text otherwise. */
+    body: z.unknown(),
+  }),
+});
+
+/** One viewer event, or the connected agent after it changes. */
+export const ViewerEvent = z.object({
+  name: z.enum(["open", "state", "navigate", "agent"]),
+  /** `navigate` carries its location; `agent` carries ViewerAgent or null; the others carry nothing. */
+  data: z.unknown().optional(),
+});
+export type ViewerEvent = z.infer<typeof ViewerEvent>;
+
+/**
+ * The viewer's event stream for one root and kind, relayed from `/v1/events` SSE. It starts no
+ * viewer: it waits until `review.viewer.page` has started one, and follows a restarted one.
+ */
+export const viewerEventsSubscription = defineSubscription({
+  name: "review.viewer.events",
+  input: ViewerTarget,
+  event: ViewerEvent,
 });
 
 export const ReviewStatus = z.object({

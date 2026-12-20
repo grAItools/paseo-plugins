@@ -1,7 +1,7 @@
 // Per-root chains, restore, connect/disconnect, the send path and notifications.
 // dev/docs/review-relay/design.md: "Stored state", "Start-up and restore", "Sending",
 // "Connecting and disconnecting", and "Concurrency" under "Watchers".
-import type { ReviewStatus } from "../shared/contracts.ts";
+import type { ReviewStatus, ViewerAgent } from "../shared/contracts.ts";
 import { commentsHash, decide, overallHashOf, waitingThreads } from "./decide.ts";
 import { notificationMessage, startMessage } from "./messages.ts";
 import type {
@@ -118,6 +118,7 @@ export class Connections {
   private readonly roots = new Map<string, RootConnection>();
   private readonly agents = new Map<string, AgentConnection>();
   private readonly chains = new Map<string, Promise<void>>();
+  private readonly connectionListeners = new Set<(root: string) => void>();
   private restorePromise: Promise<void> | null = null;
   private stopped = false;
   private readonly deps: ConnectionsDeps;
@@ -224,6 +225,7 @@ export class Connections {
           movedFrom = await this.disconnectOther(previousRootAgent, root);
         }
         await this.append(agentId, "info", `Connected to Review Relay at ${root}`);
+        this.connectionChanged(root);
         return { ok: true, root, ...(movedFrom ? { movedFrom } : {}) };
       } catch (error) {
         const reported = error instanceof ConnectFailure && error.reported;
@@ -279,6 +281,7 @@ export class Connections {
       const withdrawn = await this.withdrawPending(agentId, snapshot.state);
       entry.agentId = undefined;
       this.agents.delete(agentId);
+      this.connectionChanged(agent.root);
       await this.stopWatcherIfUnused(entry);
       await this.append(agentId, "info", "Disconnected from Review Relay");
       if (!withdrawn) {
@@ -423,6 +426,31 @@ export class Connections {
     await this.deps.agents.setState(agentId, keep);
     agent.mode = "review";
     return "immediate";
+  }
+
+  /** The pane's agent chip: the connected agent's id and current title, or null. */
+  async connectedAgent(root: string): Promise<ViewerAgent | null> {
+    const agentId = this.roots.get(root)?.agentId;
+    if (!agentId || this.agents.get(agentId)?.root !== root) return null;
+    const snapshot = await this.deps.agents.refresh(agentId);
+    if (!snapshot || snapshot.archived || this.roots.get(root)?.agentId !== agentId) return null;
+    return { id: snapshot.id, title: snapshot.title ?? snapshot.id };
+  }
+
+  /** Notifies panes after a root's connected agent changes, including restore and disconnect. */
+  onConnectionChange(listener: (root: string) => void): () => void {
+    this.connectionListeners.add(listener);
+    return () => this.connectionListeners.delete(listener);
+  }
+
+  private connectionChanged(root: string): void {
+    for (const listener of this.connectionListeners) {
+      try {
+        listener(root);
+      } catch (error) {
+        this.deps.log(`viewer connection listener failed for ${root}: ${errorText(error)}`);
+      }
+    }
   }
 
   async status(agentId: string): Promise<Omit<ReviewStatus, "tmpdir">> {
@@ -575,6 +603,7 @@ export class Connections {
         lastError: null,
       });
     }
+    for (const [root] of winners) this.connectionChanged(root);
     for (const [root, winner] of winners) {
       void this.chain(root, async () => {
         for (const loser of losers.filter((agent) => agent.state?.root === root)) {
@@ -988,8 +1017,10 @@ export class Connections {
   }
 
   private async forgetOnChain(agentId: string, entry: RootConnection, state: StoredState | null): Promise<void> {
-    if (entry.agentId === agentId) entry.agentId = undefined;
+    const changed = entry.agentId === agentId;
+    if (changed) entry.agentId = undefined;
     this.agents.delete(agentId);
+    if (changed) this.connectionChanged(entry.root);
     await this.withdrawPending(agentId, state);
     await this.stopWatcherIfUnused(entry);
   }

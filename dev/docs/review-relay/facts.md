@@ -53,6 +53,9 @@ also checked F1–F9 on its own.
   `windows-amd64`, `windows-arm64`. Node's `x64` and `win32` must be mapped to `amd64` and `windows`.
   - paseo-vscode installs no extensions by default and never uninstalls any.
   - On this machine the VSIX was installed by hand and pinned, and `~/.local/bin/review-relay` is the same 0.11.0 file.
+- **F5b. Open VSX had a separate review implementation.** Measured on 2026-12-16: the Open VSX build of the Review
+  Relay extension, version 0.4.3, ran its own review server and did not share reviews with the 0.11+ core. It was
+  replaced with the GitHub VSIX. This is why the README and OVERVIEW say that 0.4.3 "keeps a review of its own".
 - **F6. Sending to agents.**
   - `paseo.agents.ref(id).send(text, { activeTurnBehavior: "queue", messageId })` waits for the agent's turn to end.
     Without that option a plugin's send interrupts the turn.
@@ -142,8 +145,8 @@ Read in 0.2's design, 2026-12-17. Facts are marked **read** (seen in source or d
   - it talks to the host by `postMessage` both ways, 4 MB per message;
   - its network access is limited to `https` and `wss` origins listed in `csp`, so `http://127.0.0.1` is impossible
     (`ui.d.ts:200-277`).
-- **`navigation.openBrowser` is Electron-only (read)**, and opens on the app's machine. That's why `/review-relay view`
-  can't work for a remote app today.
+- **`navigation.openBrowser` is Electron-only (read)**, and opens on the app's machine. That's why the browser fallback
+  cannot work for a remote app or a phone.
 - **The viewer page is small and funnels all its traffic through two places (read, RR `internal/viewer/assets/`):**
   - **Size:** `index.html` 6 KB, `app.js` 70 KB, `style.css` 20 KB, `highlight.min.js` 122 KB, all MIT.
   - **Traffic:** every HTTP call goes through one helper, `api(method, url, body)`, which calls `fetch`. Events come
@@ -159,6 +162,9 @@ Read in 0.2's design, 2026-12-17. Facts are marked **read** (seen in source or d
 - **DevHub (read).** Review Relay's own front-end doesn't embed the HTTP viewer. It runs a port of the page that talks
   only through a message bridge (`devhub/page/app.js`). This is the model chosen for the pane ([ADR
   0019](adr/0019-viewer-pane-over-plugin-rpc.md)).
+- **Paseo 0.21.6 has `HtmlFrame` in web (grep, 2026-12-20).** The mounted app's
+  `/tmp/.mount_paseo.azb9Z7/resources/app-dist/_expo/static/js/web/` bundle exports `HtmlFrame` from the client UI
+  module and defines it with `forwardRef`. The minimum requirement remains >=0.21.6, with the runtime guard retained.
 
 ## Agent tools
 
@@ -249,7 +255,57 @@ repository, reached from Node.
 - **Size.** `/v1/view` of a new 20,000-line file is 2.1 MB, about half of `HtmlFrame`'s 4 MB per message. The bridge
   splits larger answers into chunks.
 
-**Rendering half.** Not done: it needs the real app ([roadmap](roadmap.md#050-viewer-pane)).
+**Rendering half, web**, 2026-12-20 (what became `plugins/review-relay/e2e/pane.mjs`, then on the `spike/viewer-pane`
+branch).
+Paseo 0.22.1's web app on a throwaway daemon, in headless Firefox over WebDriver BiDi. All 12 checks pass with real
+input.
+- **`HtmlFrame`** is a `forwardRef` component, an object, so `typeof ui.HtmlFrame === "function"` is false. The panel
+  checks `ui.HtmlFrame == null` instead.
+- **The frame.** It is one iframe with `sandbox="allow-scripts"` and a `srcdoc` of 237 KB (the page plus the host's own
+  preamble), 1080×828 px in a 1400×900 window. The parent cannot read its `contentDocument` (null); BiDi lists it as a
+  child browsing context with URL `about:srcdoc`.
+- **React Query in a panel.** A `useQuery` for the page stayed pending forever, though the RPC answered in under 300 ms
+  when called directly. The panel calls `useRpc`'s function in an effect instead: the page arrives in about 90 ms.
+- **The tab menu** (Ctrl+T, `paseo/workspace.tab.menu.open`) lists "Review", and opens the panel with `{}` params. The
+  harness's click on the "+" button opened no menu in headless Firefox; whether a real click does is for the manual
+  check.
+- **Rendering.** The file list, the highlighted diff and the comments sidebar render.
+- **Input.** Real keys (`}` to the next file, Ctrl+E for the finder, typing in it, Enter), a real wheel scroll
+  (`scrollTop` 0 to 600) and a real click on a line number all reach the viewer inside the frame. In headless Firefox,
+  `document.hasFocus()` is false in every document, and a click on an inert element in the frame does not route later
+  keys into it; focusing the iframe element from the page does. A user's click is expected to behave like a browser's,
+  which the manual check confirms.
+- **Writes.** A comment written in the pane arrives as `source: "human"` and shows in the pane's thread list.
+- **Events.** A comment added through `review-relay attach` shows in the pane without a reload.
+- **Size.** A 20,000-line `/v1/view` (0.99 MB here) passes the bridge in 75 to 177 ms, and the frame renders the file.
+- **Idle cost.** The page polls about 1.2 requests a second through the bridge (70 to 78 in 60 s), each one an RPC.
+- **Console.** No errors from the pane or the frame. At start the app warned, "[Plugins] Failed to load catalog …
+  WebSocket not open".
+
+**Rendering half, desktop**, 2026-12-20. The user ran the manual checks in the 0.22.1 desktop app, with a pane-only
+build installed under its own plugin ID, and reports the pane "seems to work". The "+" click was not reported on
+separately.
+
+**Rendering half, native.** Not done: the user tries the phone app after the release.
+
+### Automating the app checks
+
+Evaluated 2026-12-20.
+- **Web: automated.** The now-kept `pane.mjs` drives Paseo's web app in headless Firefox over WebDriver BiDi, which
+  reaches the frame as a child browsing context. Its original checks covered everything above but the "+" click.
+- **Paseo's own browser tools** (`browser_*` over MCP, a tab in the desktop app): not usable for the pane. They were
+  probed with a page holding a `sandbox="allow-scripts"` srcdoc frame:
+  - the snapshot shows the frame as a bare `iframe` node with no refs inside;
+  - with the iframe focused from the page, `browser_keypress` did not reach the frame (the background tab's document
+    reports no focus);
+  - after a batch of calls the host stopped answering (15 s timeouts) until the tab was closed.
+  The route also needs an agent in the loop, so it cannot run as a script.
+- **Desktop (Electron).** Possible in principle: the app's Chromium accepts `--remote-debugging-port`, and the bundle
+  reads `PASEO_HOME`. Not tried: the app manages a built-in daemon (`manageBuiltInDaemon`), so a test run must be shown
+  not to touch the live one first. No Xvfb is installed, and the session runs on Wayland.
+- **Phones.** `adb` and `/dev/kvm` are present, but no SDK, emulator or device. Unknown: whether an installable Paseo
+  Android build exists, and whether its WebView can be inspected (release builds usually disable WebView debugging).
+  iOS needs macOS. The phone check stays manual.
 
 ### Held after Stop
 

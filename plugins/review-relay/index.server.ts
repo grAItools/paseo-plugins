@@ -12,6 +12,7 @@ import {
 import { Connections } from "./server/connections.ts";
 import { GITHUB_RELEASES_BASE_URL, installPinned } from "./server/download.ts";
 import { type PaseoApi, paseoAgentPort } from "./server/paseo-ports.ts";
+import { PaneDeps, ViewerPane } from "./server/pane.ts";
 import { PIN } from "./server/pin.ts";
 import { resolveRoot } from "./server/root.ts";
 import { makeTools, toolsFor } from "./server/tools.ts";
@@ -31,6 +32,10 @@ import {
   statusRpc,
   submitRpc,
   usageRpc,
+  viewerEventsSubscription,
+  viewerLeaseRpc,
+  viewerPageRpc,
+  viewerRequestRpc,
   viewerRpc,
 } from "./shared/contracts.ts";
 
@@ -93,6 +98,26 @@ export default function contribute(server: PluginServerContext) {
 
   const agentTools = makeTools((agentId) => connections.reviewFor(agentId));
 
+  // The pane (ADR 0019): resolves a workspace's review root as connect does for an agent's cwd.
+  // A workspace directory is not yet a root: it still goes through git rev-parse --show-toplevel.
+  const paneDeps: PaneDeps = {
+    async resolveRoot(workspaceId) {
+      const handle = getPaseo().workspaces.ref(workspaceId);
+      const snapshot = await handle.refresh();
+      const directory = handle.current()?.workspaceDirectory ?? snapshot?.workspaceDirectory ?? null;
+      if (!directory) throw new Error("Workspace has no directory");
+      return resolveRoot(directory);
+    },
+    async resolveBinary() {
+      const found = await lookupBinary();
+      return found.ok ? found.binary.path : null;
+    },
+    connectedAgent: (root) => connections.connectedAgent(root),
+    onConnectionChange: (listener) => connections.onConnectionChange(listener),
+    log,
+  };
+  const pane = new ViewerPane(viewers, paneDeps);
+
   /** Keeps the newest client and starts the lazy restore (the scan) once one is known. */
   const take = (context: PluginHandlerContext): Promise<void> => {
     paseo = context.paseo;
@@ -145,14 +170,48 @@ export default function contribute(server: PluginServerContext) {
       return { ok: false, error: message };
     }
   });
-  server.handle(viewerRpc, async ({ agentId, kind }, context) => {
+  server.handle(viewerPageRpc, async ({ workspaceId, kind, leaseId }, context) => {
     await take(context);
     try {
-      const agent = await agentPort.refresh(agentId);
-      if (!agent?.cwd) return { ok: false, error: "Agent has no working directory" };
+      const { html, agent } = await pane.page(workspaceId, kind, leaseId);
+      return { ok: true, html, agent };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+  server.handle(viewerLeaseRpc, async ({ workspaceId, kind, leaseId, action }, context) => {
+    await take(context);
+    try {
+      return await pane.lease(workspaceId, kind, leaseId, action);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  });
+  server.handle(viewerRequestRpc, async ({ workspaceId, kind, method, path, body }, context) => {
+    await take(context);
+    return pane.request(workspaceId, kind, method, path, body);
+  });
+  server.handle(viewerEventsSubscription, (input, context) => {
+    // The subscription's context has a Paseo client too (PluginHandlerContext); adopt it so
+    // `resolveRoot` can use one even before any RPC ran.
+    paseo = context.paseo;
+    return pane.events(input, context);
+  });
+  server.handle(viewerRpc, async ({ agentId, workspaceId, kind }, context) => {
+    await take(context);
+    try {
+      let root: string;
+      if (agentId !== undefined) {
+        const agent = await agentPort.refresh(agentId);
+        if (!agent?.cwd) return { ok: false, error: "Agent has no working directory" };
+        root = await resolveRoot(agent.cwd);
+      } else if (workspaceId !== undefined) {
+        root = await paneDeps.resolveRoot(workspaceId);
+      } else {
+        return { ok: false, error: "Agent or workspace is required" };
+      }
       const binary = await lookupBinary();
       if (!binary.ok) return { ok: false, error: binary.error };
-      const root = await resolveRoot(agent.cwd);
       return { ok: true, url: await viewers.open(root, binary.binary.path, kind) };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -165,7 +224,7 @@ export default function contribute(server: PluginServerContext) {
 
   // Every hook is added after a delay: one added while the plugin is still loading can be missed
   // (F7). Adding an agent.open.before hook reruns it for every open agent, but a session whose
-  // tools don't change is left alone (0.2 tools spike), so no agent reopens.
+  // tools don't change is left alone, so no agent reopens.
   const hooks: (() => void)[] = [];
   const addHooks = () => {
     hooks.push(
