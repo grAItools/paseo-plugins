@@ -1,4 +1,4 @@
-import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
+import { openExternalUrl, type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
 import {
   SettingsAction,
   SettingsCard,
@@ -16,6 +16,9 @@ import {
   settingsDefinition,
 } from "../shared/contracts.ts";
 import { hasProblem, locationLines, lookupSummary } from "./lookup-labels.ts";
+
+/** The README section that expands the settings' short guide. */
+const GUIDE_URL = "https://github.com/grAItools/paseo-plugins/blob/main/plugins/review-relay/README.md#where-you-review";
 
 /** The query the lookup section reads; saving the path and a download refetch it. */
 const LOCATIONS_KEY = ["review-relay", "binary-locations"] as const;
@@ -46,6 +49,7 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
   return (
     <>
       {settings.saveError ? <SettingsRow label="Not saved" error={String(settings.saveError)} /> : null}
+      <GuideSection />
       <SettingsSection title="grAItools Review Relay">
         <SettingsCard>
           <TextField
@@ -61,6 +65,34 @@ export function SettingsScreen(_props: PluginSurfaceProps) {
       <LookupSection />
       <DownloadSection />
     </>
+  );
+}
+
+/** Where reviews are written and answered, so the basics need no trip to the docs. */
+function GuideSection() {
+  return (
+    <SettingsSection title="How to review">
+      <SettingsCard>
+        <SettingsRow
+          label="Agent chat"
+          hint="/review-relay connects an agent to the review of its working directory. /review-relay review holds comments until /review-relay submit sends them, and /review-relay off disconnects. A pill above the composer shows the state."
+        />
+        <SettingsRow
+          label="Review pane"
+          hint="Review in the workspace's + or Ctrl+T tab menu, or /review-relay view, opens the viewer beside the agent with the branch's changes and their threads. /review-relay view files shows every file."
+        />
+        <SettingsRow
+          label="VS Code"
+          hint="In the VS Code tab of the paseo-vscode plugin, the Review Relay extension shows the threads in the editor. Install its VSIX, in the binary's version, from Review Relay's GitHub releases with Install from VSIX… in the Extensions view. Open VSX has only 0.4.3, which keeps a review of its own."
+        />
+        <SettingsAction
+          label="All three join the same review of the workspace's git root"
+          hint="The full guide is in the plugin's README on GitHub."
+          actionLabel="Open guide"
+          onPress={() => void openExternalUrl(GUIDE_URL)}
+        />
+      </SettingsCard>
+    </SettingsSection>
   );
 }
 

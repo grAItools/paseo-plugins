@@ -277,7 +277,7 @@ its own home and port, with `features.webUi.enabled` in its `config.json`, so th
 the daemon's own address. One Claude Haiku agent is connected.
 
 It drives that app in headless Firefox over WebDriver BiDi (`e2e/browser.mjs`: Firefox's own `--remote-debugging-port`,
-the `ws` package already in `node_modules`, no browser download, no Playwright). Its 14 checks, in order:
+the `ws` package already in `node_modules`, no browser download, no Playwright). Its 15 checks, in order:
 
 - the connect RPC succeeds;
 - the app asks to allow the plugin, and the test allows it;
@@ -290,6 +290,8 @@ the `ws` package already in `node_modules`, no browser download, no Playwright).
 - Submit review sends it and returns to Immediate;
 - pressing Immediate with a held comment submits it;
 - Disconnect removes the pill;
+- the plugin's settings page starts with "How to review", naming the agent chat, the Review pane and VS Code through
+  paseo-vscode, with an "Open guide" link (0.5.0);
 - the plugin's settings page answers under "Binary lookup" with the configured binary and "No download is needed", with
   the places folded, and "Show" lists all four, the setting marked in use (0.4.0).
 

@@ -192,6 +192,12 @@ async function main() {
     return /Uses review-relay \d+\.\d+\.\d+/.test(text) ? text : null;
   }, 30_000, 500).catch(() => "");
   await browser.screenshot(path.join(shots, "settings.png"));
+  const pageText = await browser.text();
+  const guide = pageText.slice(pageText.indexOf("How to review"), pageText.indexOf("Binary lookup"));
+  check("8 the settings show How to review: the agent chat, the Review pane and VS Code, with a link to the guide",
+    pageText.indexOf("How to review") >= 0 && pageText.indexOf("How to review") < pageText.indexOf("Binary lookup") &&
+      ["Agent chat", "Review pane", "VS Code", "paseo-vscode", "Install from VSIX", "Open guide"].every((part) => guide.includes(part)),
+    guide.replace(/\s+/g, " ").slice(0, 200) || "no How to review section");
   let listed = "";
   if (folded && (await browser.find("^Show$"))) {
     await browser.click("^Show$");

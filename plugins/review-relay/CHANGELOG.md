@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The Review Relay viewer opens in a workspace pane from **+**, Ctrl+T or `/review-relay view [files]`, with Paseo theme
   colours and a connected-agent chip that opens the agent's tab.
+- The plugin's settings start with **How to review**: the agent chat's slash commands, the Review pane and VS Code
+  through paseo-vscode, with a link to the full guide in the README.
 - A viewer a pane started stops when no pane holds it any more (a browser tab still keeps its viewer until the plugin
   stops), and the pane reloads itself once after a failed request or an expired viewer.
 - Startup, repository, asset-layout and RPC errors explain what failed and how to retry; desktop includes a browser-tab
