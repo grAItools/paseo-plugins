@@ -329,7 +329,9 @@ checks cover:
 3. the **Connected to Viewer pane e2e agent** chip and opening that agent's tab in place. The workspace URL is allowed
    to stay unchanged; the assertion requires the agent composer to become visible;
 4. selecting one exact test-daemon descendant whose argv contains `--no-window` and `--branch`, sending that one pid
-   SIGTERM, then requiring a fresh themed frame (a marker from the old document is gone) and one replacement viewer;
+   SIGTERM, then requiring a themed recovered document (a marker from the old document is gone) and one replacement
+   viewer. A native reload can keep the same React generation. Missing or navigating BiDi contexts are transient
+   polling misses while the loading view swaps HtmlFrame, not an early failure;
 5. `}` file navigation, Ctrl+E, typing in the finder and a real wheel scroll;
 6. a pane comment arriving as `source:"human"`, appearing in its thread list and reaching the connected agent's
    timeline;
