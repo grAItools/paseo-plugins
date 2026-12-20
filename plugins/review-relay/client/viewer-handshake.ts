@@ -1,0 +1,41 @@
+/**
+ * Orders the frame's first hello, React attaching the HtmlFrame handle, and the document's load
+ * callback. Any can happen first. `claimReady` grants exactly one ready message after all three.
+ */
+export class ViewerHandshake {
+  private hello = false;
+  private attached = false;
+  private loaded = false;
+  private sent = false;
+
+  noteHello(): void {
+    this.hello = true;
+  }
+
+  setAttached(attached: boolean): void {
+    this.attached = attached;
+  }
+
+  noteLoaded(): void {
+    this.loaded = true;
+  }
+
+  claimReady(): boolean {
+    if (!this.hello || !this.attached || !this.loaded || this.sent) return false;
+    this.sent = true;
+    return true;
+  }
+
+  /** True after the current document has received its ready/theme message. */
+  get ready(): boolean {
+    return this.sent;
+  }
+
+  /** A newly loaded document needs its own hello and one ready answer. */
+  reset(): void {
+    this.hello = false;
+    this.attached = false;
+    this.loaded = false;
+    this.sent = false;
+  }
+}

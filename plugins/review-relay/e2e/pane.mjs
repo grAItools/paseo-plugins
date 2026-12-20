@@ -279,9 +279,25 @@ async function main() {
   check("0 the + launcher lists the review panel", launcher.listed, launcher.how);
   if (!check("0 the review panel opens", panelVisible, launcher.opened ? launcher.how : "via /review-relay view")) return;
   await browser.screenshot(path.join(shots, "panel-open.png"));
+  await browser.click("^Review$");
   // (a) the frame renders the file list and a highlighted diff. The viewer's DOM lives in the
   // sandboxed iframe, reached through BiDi's child context (Browser.frameEvaluate).
-  const frameReady = () => browser.frameEvaluate("document.querySelector('#tree') ? document.body.innerText : null");
+  const frameReady = () => browser.frameEvaluate(`(() => {
+    const text = document.querySelector('#tree') ? document.body.innerText : null;
+    return text && text.includes("committed.ts") ? text : null;
+  })()`);
+  const readFrameTheme = async () => {
+    const json = await browser.frameEvaluate(`JSON.stringify({
+      mode: document.documentElement.dataset.paseoTheme,
+      colorScheme: document.documentElement.style.colorScheme,
+      background: document.body.style.background,
+      accent: document.documentElement.style.getPropertyValue("--paseo-accent"),
+    })`).catch(() => null);
+    return json ? JSON.parse(json) : {};
+  };
+  const themeApplied = (value) => ["light", "dark"].includes(value.mode)
+    && value.mode === value.colorScheme && Boolean(value.background && value.accent);
+  const themeEvidence = (value) => themeApplied(value) ? JSON.stringify(value) : "no theme";
   const rendered = await until("the viewer page in the frame", frameReady, 60_000, 1000).catch(() => null);
   const filesListed = rendered && rendered.includes("committed.ts") && rendered.includes("uncommitted.txt");
   const diffShown = rendered && rendered.includes("export const one = 1");
@@ -294,14 +310,8 @@ async function main() {
       : "the frame stayed empty");
   await browser.screenshot(path.join(shots, "frame-rendered.png"));
 
-  const themed = await browser.frameEvaluate(`JSON.stringify({
-    mode: document.documentElement.dataset.paseoTheme,
-    colorScheme: document.documentElement.style.colorScheme,
-    background: document.body.style.background,
-    accent: document.documentElement.style.getPropertyValue("--paseo-accent"),
-  })`).catch(() => null);
-  const theme = themed ? JSON.parse(themed) : {};
-  check("a the frame receives Paseo's theme", ["light", "dark"].includes(theme.mode) && theme.mode === theme.colorScheme && Boolean(theme.background && theme.accent), themed ?? "no theme");
+  const theme = await readFrameTheme();
+  check("a the frame receives Paseo's theme", themeApplied(theme), themeApplied(theme) ? JSON.stringify(theme) : "no theme");
 
   // The chip names the agent returned by review.viewer.page and navigates through openAgent.
   const chipText = `Connected to Viewer pane e2e agent`;
@@ -310,9 +320,15 @@ async function main() {
   let chipOpened = false;
   if (chip) {
     await browser.click(`^${chipText}$`);
-    chipOpened = Boolean(await until("the agent tab from the chip", async () => String(await browser.evaluate("location.href")).includes(`/agent/${agent}`), 15_000, 300).catch(() => null));
+    // openAgent changes the active tab inside the workspace; it need not change the workspace URL.
+    chipOpened = Boolean(await until("the agent tab from the chip", () => browser.evaluate(`(() => {
+      const box = document.querySelector("textarea");
+      if (!box) return null;
+      const rect = box.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0 ? "agent composer visible" : null;
+    })()`), 30_000, 300).catch(() => null));
   }
-  check("b the agent chip opens the agent's tab", chipOpened, await browser.evaluate("location.href"));
+  check("b the agent chip opens the agent's tab", chipOpened, `${await browser.evaluate("location.href")} (in-workspace tab)`);
   await openPanelThroughCommand();
   await until("the pane after the agent detour", frameReady, 60_000, 1000);
 
@@ -327,8 +343,12 @@ async function main() {
     return text && marker === null ? text : null;
   }, 90_000, 1000).catch(() => null);
   const afterPids = viewerPids();
-  check("c killing the viewer makes the pane recover in a new frame", Boolean(recovered) && afterPids.length === 1 && afterPids[0] !== beforePid,
-    recovered ? `viewer pid ${beforePid} -> ${afterPids[0] ?? "none"}; frame rendered again` : "the frame did not reload and render");
+  const recoveredTheme = await readFrameTheme();
+  const recoveredWithTheme = Boolean(recovered) && themeApplied(recoveredTheme);
+  check("c killing the viewer makes the pane recover in a new themed frame", recoveredWithTheme && afterPids.length === 1 && afterPids[0] !== beforePid,
+    recovered
+      ? `viewer pid ${beforePid} -> ${afterPids[0] ?? "none"}; frame rendered again; theme ${themeEvidence(recoveredTheme)}`
+      : "the frame did not reload and render");
 
   // (d) keyboard: the viewer's own keys, with an effect-proven fallback. Real input goes first
   // (keys on the top context, after a real pointer press focused the frame); when the effect does

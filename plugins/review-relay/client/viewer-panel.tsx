@@ -20,6 +20,7 @@ import {
   type ViewerKind,
 } from "../shared/contracts.ts";
 import { viewerErrorAdvice } from "./viewer-errors.ts";
+import { ViewerHandshake } from "./viewer-handshake.ts";
 import { viewerFrameTheme, type ViewerFrameTheme } from "./viewer-theme.ts";
 
 /** Panel params: `{}` is valid, so the pane shows in the "+" launcher. */
@@ -70,7 +71,8 @@ export function ViewerPanel({
 }: PluginWorkspacePanelProps<ViewerPanelParams>) {
   const kind: ViewerKind = params.kind ?? "branch";
   const frameRef = useRef<ui.HtmlFrameHandle | null>(null);
-  const frameReadyRef = useRef(false);
+  const handshakeRef = useRef(new ViewerHandshake());
+  const frameOutboxRef = useRef<{ frame: ui.HtmlFrameHandle; message: HostMessage }[]>([]);
   const mountedRef = useRef(true);
   const loadSequenceRef = useRef(0);
   const recoveryAttemptedRef = useRef(false);
@@ -99,6 +101,26 @@ export function ViewerPanel({
   const themeRef = useRef(frameTheme);
   themeRef.current = frameTheme;
 
+  // The initial srcdoc can say hello before React attaches HtmlFrame's imperative handle. Capture
+  // both events, then send ready once; a fresh page generation repeats this handshake.
+  const postToFrame = useCallback((frame: ui.HtmlFrameHandle, message: HostMessage) => {
+    if (handshakeRef.current.ready) frame.postMessage(message);
+    else frameOutboxRef.current.push({ frame, message });
+  }, []);
+  const sendReady = useCallback(() => {
+    const frame = frameRef.current;
+    if (!frame || !handshakeRef.current.claimReady()) return;
+    frame.postMessage({ v: 1, type: "ready", theme: themeRef.current });
+    for (const pending of frameOutboxRef.current.splice(0)) {
+      if (pending.frame === frame) frame.postMessage(pending.message);
+    }
+  }, []);
+  const setFrameRef = useCallback((handle: ui.HtmlFrameHandle | null) => {
+    frameRef.current = handle;
+    handshakeRef.current.setAttached(handle !== null);
+    sendReady();
+  }, [sendReady]);
+
   const pushError = useCallback((line: string) => {
     setErrors((current) => [...current.slice(-2), line]);
   }, []);
@@ -121,7 +143,8 @@ export function ViewerPanel({
     if (!hasFrame) return;
     const sequence = ++loadSequenceRef.current;
     const startedAt = performance.now();
-    frameReadyRef.current = false;
+    handshakeRef.current.reset();
+    frameOutboxRef.current = [];
     setPageState({ status: "loading" });
     setBrowserError(null);
     const timeout = setTimeout(() => {
@@ -132,8 +155,7 @@ export function ViewerPanel({
         ms: Math.round(performance.now() - startedAt),
       });
     }, PAGE_TIMEOUT_MS);
-    const currentLeaseId = leaseId;
-    pageRef.current({ workspaceId, kind, leaseId: currentLeaseId }).then(
+    pageRef.current({ workspaceId, kind, leaseId }).then(
       (answer) => {
         if (!mountedRef.current || loadSequenceRef.current !== sequence) return;
         clearTimeout(timeout);
@@ -170,15 +192,6 @@ export function ViewerPanel({
   const recoverRef = useRef(recover);
   recoverRef.current = recover;
 
-  useEffect(() => {
-    if (!hasFrame) return;
-    recoveryAttemptedRef.current = false;
-    loadPage();
-    return () => {
-      loadSequenceRef.current += 1;
-    };
-  }, [hasFrame, loadPage]);
-
   // The page acquires the lease initially. Renewals do not restart a dead process: false takes the
   // same one-shot recovery path as a failed request. Unmount releases this pane's lease only.
   useEffect(() => {
@@ -211,7 +224,9 @@ export function ViewerPanel({
       setAgent((event.data as ViewerAgent | null | undefined) ?? null);
       return;
     }
-    frameRef.current?.postMessage({
+    const frame = frameRef.current;
+    if (!frame) return;
+    postToFrame(frame, {
       v: 1,
       type: "event",
       name: event.name,
@@ -220,14 +235,24 @@ export function ViewerPanel({
   });
 
   useEffect(() => {
+    if (!hasFrame) return;
+    recoveryAttemptedRef.current = false;
+    loadPage();
+    return () => {
+      loadSequenceRef.current += 1;
+    };
+  }, [hasFrame, loadPage]);
+
+  useEffect(() => {
     if (subscription.status === "error") {
       pushError(`events: ${subscription.error.message}`);
     }
   }, [pushError, subscription]);
 
   useEffect(() => {
-    if (frameReadyRef.current) frameRef.current?.postMessage({ v: 1, type: "theme", theme: frameTheme });
-  }, [frameTheme]);
+    const frame = frameRef.current;
+    if (frame) postToFrame(frame, { v: 1, type: "theme", theme: frameTheme });
+  }, [frameTheme, postToFrame]);
 
   const retry = useCallback(() => {
     recoveryAttemptedRef.current = false;
@@ -265,8 +290,8 @@ export function ViewerPanel({
       const decoded = message as PageMessage;
       if (!decoded || decoded.v !== 1) return;
       if (decoded.type === "hello") {
-        frameReadyRef.current = true;
-        frameRef.current?.postMessage({ v: 1, type: "ready", theme: themeRef.current });
+        handshakeRef.current.noteHello();
+        sendReady();
         return;
       }
       if (decoded.type === "clipboard") {
@@ -295,18 +320,28 @@ export function ViewerPanel({
               status: answer.status,
               body: answer.body,
             };
-            for (const piece of shard(response)) targetFrame?.postMessage(piece);
+            if (targetFrame) for (const piece of shard(response)) postToFrame(targetFrame, piece);
           })
           .catch((error: unknown) => {
             const message = error instanceof Error ? error.message : String(error);
             const failure: HostMessage = { v: 1, type: "error", id: decoded.id, message };
-            for (const piece of shard(failure)) targetFrame?.postMessage(piece);
+            if (targetFrame) for (const piece of shard(failure)) postToFrame(targetFrame, piece);
             if (loadSequenceRef.current === sequence) recoverRef.current();
           });
       }
     },
-    [kind, pushError, request, workspaceId],
+    [kind, postToFrame, pushError, request, sendReady, workspaceId],
   );
+
+  const onLoad = useCallback(() => {
+    const sequence = loadSequenceRef.current;
+    // HtmlFrame resets its own outbox from a passive effect. Let that effect run before sending.
+    setTimeout(() => {
+      if (loadSequenceRef.current !== sequence) return;
+      handshakeRef.current.noteLoaded();
+      sendReady();
+    }, 0);
+  }, [sendReady]);
 
   const onError = useCallback(
     (event: ui.HtmlFrameErrorEvent) => {
@@ -434,11 +469,12 @@ export function ViewerPanel({
       </View>
       <ui.HtmlFrame
         key={pageState.generation}
-        ref={frameRef}
+        ref={setFrameRef}
         fill
         html={pageState.html}
         onMessage={onMessage}
         onError={onError}
+        onLoad={onLoad}
       />
     </View>
   );

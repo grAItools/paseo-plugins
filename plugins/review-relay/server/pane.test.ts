@@ -268,7 +268,7 @@ test("requests do not revive a stopped viewer; page recovery acquires a new proc
   await harness.viewers.stop();
 });
 
-test("the event subscription publishes the agent initially and on connection changes", async (t) => {
+test("the event subscription publishes agent changes without an initial event racing the page", async (t) => {
   const harness = paneHarness();
   const controller = new AbortController();
   const seen: { name: string; data?: unknown }[] = [];
@@ -289,14 +289,14 @@ test("the event subscription publishes the agent initially and on connection cha
     for (let turn = 0; turn < 20 && seen.length < count; turn += 1) await settle();
     assert.equal(seen.length, count, "the agent event arrived");
   };
-  await waitForEvents(1);
-  assert.deepEqual(seen, [{ name: "agent", data: { id: "agent-a", title: "Review agent" } }]);
+  for (let turn = 0; turn < 5; turn += 1) await settle();
+  assert.deepEqual(seen, [], "the page response owns the initial agent");
 
   harness.changeAgent({ id: "agent-b", title: "Another agent" });
-  await waitForEvents(2);
+  await waitForEvents(1);
   assert.deepEqual(seen.at(-1), { name: "agent", data: { id: "agent-b", title: "Another agent" } });
   harness.changeAgent(null);
-  await waitForEvents(3);
+  await waitForEvents(2);
   assert.deepEqual(seen.at(-1), { name: "agent", data: null });
 });
 

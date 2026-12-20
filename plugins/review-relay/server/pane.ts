@@ -283,7 +283,7 @@ export class ViewerPane {
     };
   }
 
-  /** Publishes the connected agent at subscription start and whenever its root connection changes. */
+  /** Publishes subsequent agent changes; the page RPC supplies the initial agent without an event race. */
   private async followAgent(
     input: SubscriptionInput<typeof viewerEventsSubscription>,
     context: { push(event: SubscriptionEvent<typeof viewerEventsSubscription>): Promise<void>; signal: AbortSignal },
@@ -315,8 +315,6 @@ export class ViewerPane {
     };
     onCleanup(stop);
     context.signal.addEventListener("abort", stop, { once: true });
-    publish();
-    await publishing;
   }
 
   private async followEvents(

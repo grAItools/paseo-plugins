@@ -121,6 +121,9 @@ export class Browser {
 
   async navigate(url) {
     await this.command("browsingContext.navigate", { context: this.context, url, wait: "complete" });
+    // A headless top-level context can stay backgrounded until a pointer arrives. Timers and the
+    // daemon connection then remain suspended, which is not how a visible app behaves for a user.
+    await this.command("browsingContext.activate", { context: this.context });
   }
 
   /** Evaluates `expression` in the page and returns its value (strings, numbers, booleans, null). */
@@ -151,14 +154,15 @@ export class Browser {
   }
 
   /**
-   * The context of the first child browsing context (the plugin's HtmlFrame iframe), refreshed on
-   * every call so a reloaded frame is followed. Null while the frame is not there. BiDi reaches
-   * into a child context regardless of the iframe's sandbox, which same-realm DOM access cannot.
+   * The context of the newest child browsing context (the plugin's active HtmlFrame iframe),
+   * refreshed on every call so a reloaded frame is followed. BiDi can retain hidden older contexts
+   * temporarily. BiDi reaches into a child context regardless of the iframe's sandbox, which
+   * same-realm DOM access cannot.
    */
   async frameContext() {
     const tree = await this.command("browsingContext.getTree", { root: this.context, maxDepth: 1 });
     const children = tree.contexts[0]?.children ?? [];
-    return children[0]?.context ?? null;
+    return children.at(-1)?.context ?? null;
   }
 
   /** `evaluate` in the frame's context; throws when no frame is open. */
