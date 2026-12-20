@@ -8,8 +8,10 @@ export class ViewerHandshake {
   private loaded = false;
   private sent = false;
 
+  /** A hello after ready means the frame reloaded its document (a native WebView can): answer it again. */
   noteHello(): void {
     this.hello = true;
+    this.sent = false;
   }
 
   setAttached(attached: boolean): void {

@@ -35,3 +35,14 @@ test("a new page generation needs and gets a new handshake", () => {
   handshake.noteHello();
   assert.equal(handshake.claimReady(), true);
 });
+
+test("a second hello in the same generation, from a reloaded document, is answered again", () => {
+  const handshake = new ViewerHandshake();
+  handshake.setAttached(true);
+  handshake.noteLoaded();
+  handshake.noteHello();
+  assert.equal(handshake.claimReady(), true);
+  handshake.noteHello();
+  assert.equal(handshake.claimReady(), true);
+  assert.equal(handshake.claimReady(), false);
+});
