@@ -332,15 +332,22 @@ async function main() {
   await openPanelThroughCommand();
   await until("the pane after the agent detour", frameReady, 60_000, 1000);
 
-  // Kill the exact viewer descendant, not a process found by a global pattern. A poll then fails,
-  // the panel requests a new page, and the new HtmlFrame loses a marker set in the old one.
+  // Kill the exact viewer descendant, not a process found by a global pattern. The viewer comes
+  // back in a document that does not have our marker. A native reload can reuse the same React
+  // generation: recovery is the fresh, themed, working document, not a particular key value.
   await browser.frameEvaluate("(window.__reviewRelayBeforeKill = 'old frame', true)");
   const beforePid = viewerPids()[0];
   await stopViewerProcess();
   const recovered = await until("the pane after the viewer was killed", async () => {
-    const text = await frameReady();
-    const marker = await browser.frameEvaluate("window.__reviewRelayBeforeKill ?? null");
-    return text && marker === null ? text : null;
+    try {
+      const text = await frameReady();
+      const marker = await browser.frameEvaluate("window.__reviewRelayBeforeKill ?? null");
+      return text && marker === null ? text : null;
+    } catch {
+      // Recovery temporarily removes HtmlFrame while it requests and mounts the replacement.
+      // A missing or navigated context is not failure yet; keep polling until the real deadline.
+      return null;
+    }
   }, 90_000, 1000).catch(() => null);
   const afterPids = viewerPids();
   const recoveredTheme = await readFrameTheme();
