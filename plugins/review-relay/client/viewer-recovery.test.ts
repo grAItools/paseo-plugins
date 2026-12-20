@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ViewerRecovery } from "./viewer-recovery.ts";
+import { renewalAction, ViewerRecovery } from "./viewer-recovery.ts";
 
 function harness() {
   let loads = 0;
@@ -29,10 +29,17 @@ test("a successful request rearms one later failure burst", () => {
 
 test("a renewal that reports a missing viewer gives one reload", () => {
   const { recovery, loads } = harness();
-  const answer = { ok: true, running: false };
-  if (answer.running === false) recovery.recover();
+  assert.equal(renewalAction({ ok: true, running: false }), "recover");
+  recovery.recover();
   recovery.recover();
   assert.equal(loads(), 1);
+});
+
+test("a renewal of a live viewer does nothing, and a failed renewal is an error, not a reload", () => {
+  assert.equal(renewalAction({ ok: true, running: true }), "none");
+  assert.equal(renewalAction({ ok: true }), "none");
+  assert.equal(renewalAction({ ok: false }), "error");
+  assert.equal(renewalAction({ ok: false, running: false }), "error");
 });
 
 test("a failed load has no automatic retry until an explicit reset", () => {

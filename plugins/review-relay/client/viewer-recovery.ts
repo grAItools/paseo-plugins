@@ -1,3 +1,9 @@
+/** What the pane does with a lease renewal's answer: a viewer that is gone takes the recovery path. */
+export function renewalAction(answer: { ok: boolean; running?: boolean }): "recover" | "error" | "none" {
+  if (!answer.ok) return "error";
+  return answer.running === false ? "recover" : "none";
+}
+
 /** One page reload per failure burst; successful bridged requests rearm a later burst. */
 export class ViewerRecovery {
   private used = false;

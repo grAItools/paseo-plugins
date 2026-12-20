@@ -1,9 +1,11 @@
 # 0019. Show the viewer in a pane: the binary's own page in an `HtmlFrame`, bridged over plugin RPC
 
-- Status: Accepted (moved from 0.4.0)
+- Status: Accepted
 - Date: 2026-12-17
 
 ## Context
+
+Planned for 0.4.0, the pane moved to 0.5.0.
 
 `/review-relay view` opens the viewer in a Paseo browser tab, which works only in the desktop app and on the daemon's
 machine. The goal is a pane in the workspace, from the "+" menu and the command, that also works when the app runs

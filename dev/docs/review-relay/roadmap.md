@@ -20,6 +20,8 @@ Left after release:
   untested; there is no desktop browser fallback there.
 - Investigate why React Query's `useQuery` stayed pending in a workspace panel only if a future panel needs it. The
   viewer does not rely on it: direct `useRpc` calls are bounded and keyed on their inputs.
+- Unit-test the SSE half of `ViewerPane.events` (`followEvents`, `relaySse`: framing, bad JSON, following a
+  restarted viewer). Only the e2e check "a comment added outside the pane shows up through events" covers it now.
 
 ## Deferred from 0.2.0
 

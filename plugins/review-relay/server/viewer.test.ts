@@ -82,6 +82,18 @@ test("open resolves the URL printed on stdout and runs in the root", async () =>
   await viewers.stop();
 });
 
+test("only the first URL line counts; later output is ignored", async () => {
+  const { viewers, spawned } = harness();
+  const url = viewers.open("/repo", "/bin/rr", "branch");
+  spawned[0]!.child.stdout.write("http://127.0.0.1:45795/\nlistening\nhttp://127.0.0.1:1/\n");
+  assert.equal(await url, "http://127.0.0.1:45795/");
+  spawned[0]!.child.stdout.write("http://127.0.0.1:2/\n");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(viewers.peek("/repo", "branch"), "http://127.0.0.1:45795/");
+  assert.equal(await viewers.open("/repo", "/bin/rr", "branch"), "http://127.0.0.1:45795/");
+  await viewers.stop();
+});
+
 test("a running viewer is reused per root and kind", async () => {
   const { viewers, spawned } = harness();
   const first = viewers.open("/repo", "/bin/rr", "branch");

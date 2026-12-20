@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   stops), and the pane reloads itself once after a failed request or an expired viewer.
 - Startup, repository, asset-layout and RPC errors explain what failed and how to retry; desktop includes a browser-tab
   fallback, including for apps without `HtmlFrame`.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

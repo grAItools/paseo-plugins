@@ -21,7 +21,7 @@ import {
 } from "../shared/contracts.ts";
 import { viewerErrorAdvice } from "./viewer-errors.ts";
 import { ViewerHandshake } from "./viewer-handshake.ts";
-import { ViewerRecovery } from "./viewer-recovery.ts";
+import { renewalAction, ViewerRecovery } from "./viewer-recovery.ts";
 import { shard } from "./viewer-shard.ts";
 import { viewerFrameTheme, type ViewerFrameTheme } from "./viewer-theme.ts";
 
@@ -191,8 +191,9 @@ export function ViewerPanel({
       void leaseRef.current({ workspaceId, kind, leaseId, action: "renew" }).then(
         (answer) => {
           if (!active) return;
-          if (answer.ok && answer.running === false) recoverRef.current();
-          else if (!answer.ok) pushError(`viewer lease: ${answer.error ?? "renewal failed"}`);
+          const action = renewalAction(answer);
+          if (action === "recover") recoverRef.current();
+          else if (action === "error") pushError(`viewer lease: ${answer.error ?? "renewal failed"}`);
         },
         (error: unknown) => {
           if (active) pushError(`viewer lease: ${error instanceof Error ? error.message : String(error)}`);

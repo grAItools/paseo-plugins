@@ -335,7 +335,8 @@ checks cover:
    SIGTERM, then requiring a themed recovered document (a marker from the old document is gone) and one replacement
    viewer. A native reload can keep the same React generation. Missing or navigating BiDi contexts are transient
    polling misses while the loading view swaps HtmlFrame, not an early failure;
-5. `}` file navigation, Ctrl+E, typing in the finder and a real wheel scroll;
+5. `}` file navigation, Ctrl+E, typing in the finder and a wheel scroll, each real where headless Firefox delivers it
+   and otherwise synthetic, proven by its effect;
 6. a pane comment arriving as `source:"human"`, appearing in its thread list and reaching the connected agent's
    timeline;
 7. an `attach` comment appearing through the event subscription while a marker in the same document survives, ruling
