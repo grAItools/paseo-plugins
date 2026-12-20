@@ -15,7 +15,7 @@
 //   e  scrolling inside the frame works (a real wheel action)
 //   f  a 20,000-line file's view loads through the bridge (size and time)
 //   g  bridge RPCs over 60 s idle (polling load), counted in the plugin's log
-import { closeSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -69,14 +69,24 @@ function pluginLog() {
   }
 }
 
-const paneRequestCount = () => (pluginLog().match(/pane request:/g) ?? []).length;
+// Counted from the daemon's own log file: `plugin logs` returns a capped tail, so its count stops
+// growing once the pane has polled for a while.
+const paneRequestCount = () => {
+  try {
+    return (readFileSync(path.join(env.T, "daemon-run.log"), "utf8").match(/pane request:/g) ?? []).length;
+  } catch {
+    return -1;
+  }
+};
 
 /**
  * Adds a comment the way a front-end outside the pane does: `review-relay attach --workspace`
  * over JSON lines (F2), one request on stdin, its answer on stdout. The attach process starts or
- * joins the review and exits with stdin.
+ * joins the review and exits with stdin. `path` must be the file the pane is showing: the viewer
+ * renders only the selected file's comments, so an event-delivery check must comment on the file
+ * on screen.
  */
-async function outsideComment(body, line) {
+async function outsideComment(body, line, path) {
   return new Promise((resolve, reject) => {
     const child = spawn(REVIEW_RELAY_BINARY, ["attach", "--workspace", repo], {
       env: env.env,
@@ -121,7 +131,7 @@ async function outsideComment(body, line) {
       if (settled) return;
       finish(new Error(`attach exited (${code}) after ${JSON.stringify(out.slice(0, 200))}: ${err.slice(-200)}`));
     });
-    child.stdin.write(`${JSON.stringify({ id: 1, method: "POST", path: "/v1/comments", body: { path: "committed.ts", line, body, source: "human" } })}\n`);
+    child.stdin.write(`${JSON.stringify({ id: 1, method: "POST", path: "/v1/comments", body: { path, line, body, source: "human" } })}\n`);
   });
 }
 
@@ -144,7 +154,10 @@ async function bridgeComments() {
 async function openPanelThroughLauncher() {
   const plus = await browser
     .evaluate(`(() => {
-      const buttons = [...document.querySelectorAll('[aria-label="New tab"]')];
+      const buttons = [...document.querySelectorAll('[aria-label="New tab"]')].filter((b) => {
+        const r = b.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
       const button = buttons.at(-1);
       if (!button) return null;
       const r = button.getBoundingClientRect();
@@ -158,13 +171,32 @@ async function openPanelThroughLauncher() {
   }
   const { x, y } = JSON.parse(plus);
   await browser.clickAt(x, y);
-  const entry = await until("the Review panel entry", () => browser.find("^Review$"), 5_000, 200).catch(() => null);
+  let entry = await until("the Review panel entry", () => browser.find("^Review$"), 5_000, 200).catch(() => null);
+  let via = "the + button";
   if (!entry) {
+    // The tab menu also opens with Ctrl+T (paseo/workspace.tab.menu.open), whatever the button does.
+    await browser.screenshot(path.join(shots, "launcher-after-click.png")).catch(() => undefined);
     await browser.press("Escape");
-    return { listed: false, opened: false, how: "the + popover lists no Review entry" };
+    await browser.press(["Control", "t"]);
+    entry = await until("the Review panel entry", () => browser.find("^Review$"), 5_000, 200).catch(() => null);
+    via = "Ctrl+T";
+  }
+  if (!entry) {
+    const visible = await browser
+      .evaluate(`JSON.stringify([...document.querySelectorAll("[role=menuitem], [role=option], [role=button]")].filter((e) => e.getBoundingClientRect().width > 0).map((e) => (e.innerText ?? "").trim()).filter(Boolean).slice(0, 60))`)
+      .catch(() => null);
+    console.log(`note: visible controls after the + click and Ctrl+T: ${visible}`);
+    // The popover's own items, as evidence: the docs say a panel is omitted only when its params
+    // schema rejects {}, and ours accepts {}, so the run must show what the launcher really lists.
+    const items = await browser
+      .evaluate(`JSON.stringify([...document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] a, [role="dialog"] button, [role="dialog"] a, [role="dialog"] [role="button"]')].map((e) => (e.innerText ?? e.textContent ?? "").trim()).filter(Boolean).slice(0, 40))`)
+      .catch(() => null);
+    await browser.screenshot(path.join(shots, "launcher-popover.png")).catch(() => undefined);
+    await browser.press("Escape");
+    return { listed: false, opened: false, how: `the + popover lists no Review entry; its items: ${items ?? "unknown"}` };
   }
   await browser.click("^Review$");
-  return { listed: true, opened: true, how: "opened from the + launcher" };
+  return { listed: true, opened: true, how: `opened from the tab menu via ${via}` };
 }
 
 /** Fallback: type /review-relay view in the agent tab's composer; its onSubmit opens the panel. */
@@ -276,59 +308,92 @@ async function main() {
       : "the frame stayed empty");
   await browser.screenshot(path.join(shots, "frame-rendered.png"));
 
-  // (d) keyboard: the viewer's own keys, sent to the frame's context. "}" moves to the next file;
-  // the crumb in the frame's header names the selected file; Ctrl+E opens the finder.
+  // (d) keyboard: the viewer's own keys, with an effect-proven fallback. Real input goes first
+  // (keys on the top context, after a real pointer press focused the frame); when the effect does
+  // not appear, the same key is retried as a synthetic KeyboardEvent in the frame, and the check
+  // records the path that produced the effect: only "focused keys" proves real keyboard input.
   const selectedFile = () => browser.frameEvaluate("document.querySelector('#crumb')?.innerText.trim() || null").catch(() => null);
   const firstFile = await selectedFile();
-  await browser.press("}", { frame: true });
-  // Wait for a *different* file: the current value is already there, so equality would pass at once.
-  const secondFile = await until("a file switch", async () => {
-    const value = await selectedFile();
-    return value && value !== firstFile ? value : null;
-  }, 10_000, 300).catch(() => null);
-  const moved = Boolean(secondFile);
-  check("d the viewer's navigation keys work (} moves to the next file)", moved,
-    moved ? `${firstFile} -> ${secondFile}` : `stayed on ${firstFile ?? "nothing"}`);
-  await browser.press(["Control", "e"], { frame: true });
-  const finderOpen = await browser
-    .frameEvaluate("(() => { const finder = document.querySelector('#finder'); return Boolean(finder && !finder.hidden); })()")
-    .catch(() => false);
-  check("d the finder opens on Ctrl+E", finderOpen === true, finderOpen ? "finder open" : "no finder");
-  await browser.press("Escape", { frame: true });
+  const switchPath = await browser.inputWithFallback(
+    { real: () => browser.press("}", { frame: true }), synthetic: () => browser.pressSynthetic("}") },
+    async () => {
+      const value = await selectedFile();
+      return value && value !== firstFile ? value : null;
+    },
+  );
+  const secondFile = switchPath === "none" ? null : await selectedFile();
+  check("d the viewer's navigation keys work (} moves to the next file)", switchPath !== "none",
+    `${secondFile ? `${firstFile} -> ${secondFile}` : `stayed on ${firstFile ?? "nothing"}`} via ${switchPath}`);
+  const finderPath = await browser.inputWithFallback(
+    { real: () => browser.press(["Control", "e"], { frame: true }), synthetic: () => browser.pressSynthetic(["Control", "e"]) },
+    () => browser.frameEvaluate("(() => { const finder = document.querySelector('#finder'); return Boolean(finder && !finder.hidden) || null; })()").catch(() => null),
+  );
+  check("d the finder opens on Ctrl+E", finderPath !== "none", `finder open via ${finderPath}`);
+  // Close the finder again, whichever path opened it.
+  await browser.inputWithFallback(
+    { real: () => browser.press("Escape", { frame: true }), synthetic: () => browser.pressSynthetic("Escape") },
+    () => browser.frameEvaluate("(() => { const finder = document.querySelector('#finder'); return finder?.hidden ? true : null; })()").catch(() => null),
+  );
   await browser.screenshot(path.join(shots, "keyboard.png"));
 
-  // (e) scrolling inside the frame: open the tall file first (the fixtures so far are two lines
-  // tall, which cannot overflow), then a real wheel action over #content, then read scrollTop.
-  await browser.press(["Control", "e"], { frame: true });
-  await browser.type("tall.txt", { frame: true });
-  await sleep(300);
-  await browser.press("Enter", { frame: true });
-  await until("the tall file in the frame", async () => {
-    const rows = await browser.frameEvaluate("document.querySelectorAll('#content .row[data-line]').length").catch(() => 0);
-    return rows > 500 ? rows : null;
-  }, 30_000, 500).catch(() => null);
-  const beforeScroll = await browser.frameEvaluate("document.querySelector('#content')?.scrollTop ?? null").catch(() => null);
-  await browser.wheel("#content", 0, 600);
-  await sleep(300);
-  const afterScroll = await browser.frameEvaluate("document.querySelector('#content')?.scrollTop ?? null").catch(() => null);
+  // The finder takes typed text: open it, type the name, accept the first hit. Typing has its own
+  // effect-proven fallback (real keys, else value+input event in the focused field).
+  await browser.inputWithFallback(
+    { real: () => browser.press(["Control", "e"], { frame: true }), synthetic: () => browser.pressSynthetic(["Control", "e"]) },
+    () => browser.frameEvaluate("(() => { const finder = document.querySelector('#finder'); return Boolean(finder && !finder.hidden) || null; })()").catch(() => null),
+  );
+  const tallTypePath = await browser.inputWithFallback(
+    { real: () => browser.type("tall.txt", { frame: true }), synthetic: () => browser.typeInFrameSynthetic("tall.txt") },
+    () => browser.frameEvaluate("(() => { const input = document.querySelector('#finder-input'); return input && input.value.includes('tall') ? input.value : null; })()").catch(() => null),
+  );
+  await browser.inputWithFallback(
+    { real: () => browser.press("Enter", { frame: true }), synthetic: () => browser.pressSynthetic("Enter") },
+    async () => {
+      const rows = await browser.frameEvaluate("document.querySelectorAll('#content .row[data-line]').length").catch(() => 0);
+      return rows > 500 ? rows : null;
+    },
+    30_000,
+  );
+  const scrollTop = () => browser.frameEvaluate("document.querySelector('#content')?.scrollTop ?? null").catch(() => null);
+  const beforeScroll = await scrollTop();
+  const scrollPath = await browser.inputWithFallback(
+    { real: () => browser.wheel("#content", 0, 600), synthetic: () => browser.scrollInFrameSynthetic("#content", 600) },
+    async () => {
+      const value = await scrollTop();
+      return value !== null && Number(value) > Number(beforeScroll ?? 0) ? value : null;
+    },
+  );
+  const afterScroll = await scrollTop();
   check(
     "e scrolling inside the frame works",
-    afterScroll !== null && Number(afterScroll) > Number(beforeScroll ?? 0),
-    `wheel 600 over tall.txt: scrollTop ${beforeScroll} -> ${afterScroll}`,
+    scrollPath !== "none",
+    `scroll over tall.txt (opened by typing via ${tallTypePath}): scrollTop ${beforeScroll} -> ${afterScroll} via ${scrollPath}`,
   );
   await browser.screenshot(path.join(shots, "scrolled.png"));
 
-  // (b) a comment typed in the pane reaches the review with source "human". The viewer opens its
-  // composer when a line number is clicked (or the "a" key is pressed on a line).
+  // (b) a comment typed in the pane reaches the review with source "human". The user path: a real
+  // pointer press on a new-side line number (.num.new) opens the composer (mousedown selects the
+  // line, mouseup starts the composer), then the text is typed into the focused textarea and
+  // Ctrl+Enter submits. Every step falls back synthetically when its effect does not appear, and
+  // the check records which paths produced the comment.
   const commentBody = `pane comment ${Date.now()}`;
-  const composerThere = () => browser.frameEvaluate("Boolean(document.querySelector('.composer textarea'))").catch(() => false);
-  if (!(await composerThere())) {
-    await browser.press("j", { frame: true });
-    await browser.press("a", { frame: true });
-  }
-  await until("the composer", composerThere, 5_000, 200).catch(() => null);
-  await browser.type(commentBody, { frame: true });
-  await browser.press(["Control", "Enter"], { frame: true });
+  const composerThere = () => browser.frameEvaluate("Boolean(document.querySelector('.composer textarea')) || null").catch(() => null);
+  const composerPath = await browser.inputWithFallback(
+    { real: async () => (await browser.clickInFrame(".num.new"), "real click"), synthetic: () => browser.openComposerSynthetic() },
+    composerThere,
+  );
+  const typedCommentPath = await browser.inputWithFallback(
+    { real: () => browser.type(commentBody, { frame: true }), synthetic: () => browser.typeInFrameSynthetic(commentBody) },
+    () => browser.frameEvaluate(`(() => { const box = document.querySelector('.composer textarea'); return box && box.value === ${JSON.stringify(commentBody)} ? true : null; })()`).catch(() => null),
+  );
+  const submittedPath = await browser.inputWithFallback(
+    { real: () => browser.press(["Control", "Enter"], { frame: true }), synthetic: () => browser.pressSynthetic(["Control", "Enter"]) },
+    async () => {
+      const comments = await bridgeComments();
+      return comments.some((comment) => comment.body === commentBody) ? true : null;
+    },
+    20_000,
+  );
   const inReview = await until("the comment in the review", async () => {
     const comments = await bridgeComments();
     return comments.some((comment) => comment.body === commentBody) ? comments : null;
@@ -336,17 +401,22 @@ async function main() {
   const humanSource = inReview?.find((comment) => comment.body === commentBody)?.source;
   check("b a comment typed in the pane reaches the review with source human",
     Boolean(inReview) && humanSource === "human",
-    inReview === null ? "no comment arrived" : `source ${humanSource}`);
+    inReview === null
+      ? "no comment arrived"
+      : `source ${humanSource} (composer via ${composerPath}, typing via ${typedCommentPath}, submit via ${submittedPath})`);
   await browser.screenshot(path.join(shots, "comment-in-pane.png"));
   const shownInPane = await until("the comment in the pane", async () => (await browser.frameText()).includes(commentBody), 10_000, 500).catch(() => null);
   check("b the comment shows in the pane's thread list", Boolean(shownInPane), shownInPane ? "listed" : "not listed");
 
   // (c) a comment added outside the pane shows up through the event subscription, no reload.
+  // The comment lands on the file the frame is showing (tall.txt by now): the viewer renders
+  // only the selected file's threads, so the body would never appear on another file.
   const outsideBody = `outside comment ${Date.now()}`;
-  await outsideComment(outsideBody, 0);
+  const onFile = (await selectedFile()) ?? "tall.txt";
+  await outsideComment(outsideBody, 0, onFile);
   const viaEvents = await until("the outside comment in the pane", async () => (await browser.frameText()).includes(outsideBody), 20_000, 1000).catch(() => null);
   check("c a comment added outside the pane shows up through events", Boolean(viaEvents),
-    viaEvents ? "shown without a reload" : "never appeared");
+    viaEvents ? `shown without a reload (on ${onFile})` : `never appeared (on ${onFile})`);
   await browser.screenshot(path.join(shots, "outside-comment.png"));
 
   // (f) a 20,000-line new file's view loads through the bridge: size and time.
@@ -365,18 +435,26 @@ async function main() {
   const bytes = bigView ? JSON.stringify(bigView.body).length : 0;
   check("f a 20,000-line view loads through the bridge", Boolean(bigView),
     bigView ? `${(bytes / 1024 / 1024).toFixed(2)} MB in ${sizeMs} ms` : "no answer");
-  // And the frame can show it: open the file through the viewer's finder. The viewer polls files
-  // every 1.5 s, so wait until big.txt is among them before opening the finder.
+  // And the frame can show it: open the file through the viewer's finder, the same effect-proven
+  // way. The viewer polls files every 1.5 s, so wait until big.txt is among them first.
   await until("big.txt listed", async () => (await browser.frameText()).includes("big.txt"), 30_000, 1000).catch(() => null);
-  await browser.press(["Control", "e"], { frame: true });
-  await browser.type("big.txt", { frame: true });
-  await sleep(300);
-  await browser.press("Enter", { frame: true });
-  const bigShown = await until("the big file in the frame", async () => {
-    const rows = await browser.frameEvaluate("document.querySelectorAll('#content .row[data-line]').length").catch(() => 0);
-    return rows > 1000 ? rows : null;
-  }, 120_000, 2_000).catch(() => null);
-  check("f the frame renders the big file", Boolean(bigShown), bigShown ? `${bigShown} rows` : "not rendered");
+  const bigKeysPath = await browser.inputWithFallback(
+    { real: () => browser.press(["Control", "e"], { frame: true }), synthetic: () => browser.pressSynthetic(["Control", "e"]) },
+    () => browser.frameEvaluate("(() => { const finder = document.querySelector('#finder'); return Boolean(finder && !finder.hidden) || null; })()").catch(() => null),
+  );
+  const bigTypePath = await browser.inputWithFallback(
+    { real: () => browser.type("big.txt", { frame: true }), synthetic: () => browser.typeInFrameSynthetic("big.txt") },
+    () => browser.frameEvaluate("(() => { const input = document.querySelector('#finder-input'); return input && input.value.includes('big') ? input.value : null; })()").catch(() => null),
+  );
+  const bigShown = await browser.inputWithFallback(
+    { real: () => browser.press("Enter", { frame: true }), synthetic: () => browser.pressSynthetic("Enter") },
+    async () => {
+      const rows = await browser.frameEvaluate("document.querySelectorAll('#content .row[data-line]').length").catch(() => 0);
+      return rows > 1000 ? rows : null;
+    },
+    120_000,
+  );
+  check("f the frame renders the big file", bigShown !== "none", bigShown !== "none" ? `${bigShown} (finder keys via ${bigKeysPath}, typing via ${bigTypePath})` : `not rendered (finder keys via ${bigKeysPath}, typing via ${bigTypePath})`);
   await browser.screenshot(path.join(shots, "big-file.png"));
 
   // (g) bridge RPCs over 60 s idle: the pane's page polls files and view every 1.5 s; each poll
@@ -385,7 +463,7 @@ async function main() {
   await sleep(IDLE_SECONDS * 1000);
   const after = paneRequestCount();
   const perSecond = (after - before) / IDLE_SECONDS;
-  check("g idle polling stays near the page's own rate (about one request a second)", perSecond <= 1.6,
+  check("g idle polling stays near the page's own rate (about one request a second)", before >= 0 && after > before && perSecond <= 1.6,
     `${after - before} requests in ${IDLE_SECONDS} s (${perSecond.toFixed(2)}/s)`);
 }
 

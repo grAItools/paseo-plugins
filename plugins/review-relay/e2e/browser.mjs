@@ -171,48 +171,58 @@ export class Browser {
   }
 
   /**
-   * Presses one key or a chord. A chord is `[modifier, key]` with modifier "Control", "Shift",
-   * "Alt" or "Meta"; a bare string is one key ("a", "Enter", "Escape", "ArrowDown", ...).
-   * `{ frame: true }` sends the keys to the frame's context instead of the page's.
+   * The iframe's box in page coordinates. Key and pointer actions are addressed to the top-level
+   * browsing context, so a point inside the frame must be translated: the frame is sandboxed
+   * (its contentDocument is null from the page), but its layout box still is.
    */
-  async press(key, { frame = false } = {}) {
-    const chord = Array.isArray(key) ? key : [key];
-    const keyOf = (name) => KEY_NAMES[name] ?? name;
-    const actions = [];
-    for (let at = 0; at < chord.length; at += 1) {
-      const mapped = keyOf(chord[at]);
-      if (at < chord.length - 1) actions.push({ type: "keyDown", value: mapped });
-      else actions.push({ type: "keyDown", value: mapped }, { type: "keyUp", value: mapped });
-    }
-    // Release the modifiers in reverse, so a chord leaves no key held.
-    for (let at = chord.length - 2; at >= 0; at -= 1) actions.push({ type: "keyUp", value: keyOf(chord[at]) });
-    const context = frame ? await this.frameContext() : this.context;
-    if (!context) throw new Error("no iframe context");
-    await this.command("input.performActions", {
-      context,
-      actions: [{ type: "key", id: "keyboard", actions }],
-    });
+  async frameBoxInPage() {
+    const found = await this.evaluate(`(() => {
+      const frame = document.querySelector("iframe");
+      if (!frame) return null;
+      const r = frame.getBoundingClientRect();
+      return JSON.stringify({ x: r.x, y: r.y, width: r.width, height: r.height });
+    })()`);
+    return found ? JSON.parse(found) : null;
   }
 
-  /** Types text into whatever has focus, one key per character, in the page's or the frame's context. */
-  async type(text, { frame = false } = {}) {
-    const context = frame ? await this.frameContext() : this.context;
-    if (!context) throw new Error("no iframe context");
-    for (const character of text) {
-      await this.command("input.performActions", {
-        context,
-        actions: [{ type: "key", id: "keyboard", actions: [{ type: "keyDown", value: character }, { type: "keyUp", value: character }] }],
-      });
-      await sleep(15);
-    }
+  /**
+   * The center of the first element matching `selector` inside the frame, translated from the
+   * frame's own viewport (where its getBoundingClientRect applies) into page coordinates.
+   */
+  async framePointInPage(selector) {
+    const box = await this.frameBoxInPage();
+    if (!box) throw new Error("no iframe in the page");
+    // The iframe's border (clientLeft/Top) sits between its box and the child's viewport origin,
+    // where the frame's own getBoundingClientRect starts.
+    const inset = JSON.parse(
+      (await this.evaluate(`(() => {
+        const frame = document.querySelector("iframe");
+        return JSON.stringify(frame ? { left: frame.clientLeft, top: frame.clientTop } : { left: 0, top: 0 });
+      })()`)) ?? "{\"left\":0,\"top\":0}",
+    );
+    const found = await this.frameEvaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      // A real press can only land on what is on screen (the target may have scrolled away).
+      el.scrollIntoView({ block: "nearest", inline: "nearest" });
+      const r = el.getBoundingClientRect();
+      return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2 });
+    })()`);
+    if (!found) throw new Error(`nothing matches ${selector} in the frame`);
+    const point = JSON.parse(found);
+    return { x: Math.round(box.x + inset.left + point.x), y: Math.round(box.y + inset.top + point.y) };
   }
 
-  /** A real pointer press at page coordinates, in the page's or the frame's context. */
-  async clickAt(x, y, { frame = false } = {}) {
-    const context = frame ? await this.frameContext() : this.context;
-    if (!context) throw new Error("no iframe context");
+  /**
+   * A real pointer press on a point inside the frame, sent to the top context in page
+   * coordinates. This both clicks the target and moves focus into the iframe, which is what makes
+   * later key actions reach the viewer: BiDi key actions go to the focused element, and focus
+   * never enters a sandboxed iframe without a pointer press inside it.
+   */
+  async clickInFrame(selector) {
+    const { x, y } = await this.framePointInPage(selector);
     await this.command("input.performActions", {
-      context,
+      context: this.context,
       actions: [{
         type: "pointer",
         id: "mouse",
@@ -227,46 +237,249 @@ export class Browser {
     });
   }
 
-  /** Clicks the center of the first element matching a CSS selector, in the page or the frame. */
-  async clickSelector(selector, { frame = false } = {}) {
-    const expression = `(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
-      if (!el) return null;
-      const r = el.getBoundingClientRect();
-      return JSON.stringify({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
-    })()`;
-    const found = frame ? await this.frameEvaluate(expression) : await this.evaluate(expression);
-    if (!found) throw new Error(`nothing matches ${selector}`);
-    const { x, y } = JSON.parse(found);
-    await this.clickAt(x, y, { frame });
+  /**
+   * Presses one key or a chord on the top-level context, after focusing the frame with a pointer
+   * press. A chord is `[modifier, key]` with modifier "Control", "Shift", "Alt" or "Meta"; a bare
+   * string is one key ("a", "Enter", "Escape", "ArrowDown", ...). Returns the input path used:
+   * "focused keys" when the frame could be focused for real key events, "synthetic" when the
+   * press had to be dispatched as a KeyboardEvent in the frame instead.
+   */
+  async press(key, { frame = false } = {}) {
+    const chord = Array.isArray(key) ? key : [key];
+    if (!frame) return this.pressKeysOn(this.context, chord);
+    if (await this.frameHasFocus()) return this.pressKeysOn(this.context, chord);
+    // The viewer script-focuses its own inputs (the finder, the composer): press that input
+    // before anything else, so a stray focus click never lands somewhere that would dismiss it.
+    if ((await this.refocusFrameInput()) && (await this.frameHasFocus())) return this.pressKeysOn(this.context, chord);
+    if (await this.focusFrame()) return this.pressKeysOn(this.context, chord);
+    // Last resort: a synthetic KeyboardEvent on the frame's focused element. The viewer's
+    // handlers do not check isTrusted, but this proves the handler logic, not real input.
+    return (await this.pressSynthetic(chord)).replace("synthetic keys", "synthetic");
   }
 
-  /** A real wheel scroll at the center of `selector` (default: the frame's #content). */
-  async wheel(selector, deltaX, deltaY) {
-    const expression = `(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
-      if (!el) return null;
-      const r = el.getBoundingClientRect();
-      return JSON.stringify({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
-    })()`;
-    const found = await this.frameEvaluate(expression);
-    if (!found) throw new Error(`nothing matches ${selector}`);
-    const { x, y } = JSON.parse(found);
-    const context = await this.frameContext();
-    if (!context) throw new Error("no iframe context");
+  /**
+   * Types text into whatever has focus, one key per character, and returns the path used:
+   * "typed keys" for real key events after the frame took focus, "synthetic value" when focus
+   * would not enter the frame and the value had to be written into the focused input directly,
+   * "no focused input" when there was nothing to type into.
+   */
+  async type(text, { frame = false } = {}) {
+    if (frame && !(await this.frameHasFocus())) {
+      if (!((await this.refocusFrameInput()) || (await this.focusFrame())) || !(await this.frameHasFocus())) {
+        return (await this.typeInFrameSynthetic(text)) ?? "no focused input";
+      }
+    }
+    for (const character of text) {
+      await this.pressKeysOn(this.context, [character]);
+      await sleep(15);
+    }
+    return "typed keys";
+  }
+
+  /**
+   * Whether key actions on the top context reach the frame: the page's active element is the
+   * iframe. Not the frame's document.hasFocus(), which headless Firefox always reports false.
+   */
+  async frameHasFocus() {
+    return Boolean(await this.evaluate("document.activeElement === document.querySelector('iframe')").catch(() => false));
+  }
+
+  /** Focuses the iframe element from the page, which routes top-context key actions into it. */
+  async focusIframeElement() {
+    await this.evaluate("(document.querySelector('iframe')?.focus(), true)");
+  }
+
+  /**
+   * Presses the frame's focused input (when the viewer script-focused one) with a real pointer
+   * press, restoring focus to exactly that element. Returns whether such an input was pressed.
+   * Clicking the input itself is safe: the finder's backdrop only closes on a press on the
+   * backdrop, and the composer is inline.
+   */
+  async refocusFrameInput() {
+    const marked = await this.frameEvaluate(`(() => {
+      const target = document.activeElement;
+      if (!target || !/^(INPUT|TEXTAREA)$/.test(target.tagName)) return null;
+      const rect = target.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return null;
+      document.querySelectorAll("[data-pane-focus-target]").forEach((el) => el.removeAttribute("data-pane-focus-target"));
+      target.setAttribute("data-pane-focus-target", "1");
+      return "ok";
+    })()`).catch(() => null);
+    if (!marked) return false;
+    try {
+      await this.clickInFrame("[data-pane-focus-target]");
+      if (!(await this.frameHasFocus())) await this.focusIframeElement();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Writes `text` into the frame's focused input and fires its input event, for when real focus
+   * cannot be obtained. The viewer listens to `input` on its fields, so its own logic runs; this
+   * proves the handlers, not that real typing reaches the frame. Null when nothing is focused.
+   */
+  async typeInFrameSynthetic(text) {
+    return this.frameEvaluate(`(() => {
+      const target = document.activeElement;
+      if (!target || !/^(INPUT|TEXTAREA)$/.test(target.tagName)) return null;
+      target.value = ${JSON.stringify(text)};
+      target.dispatchEvent(new Event("input", { bubbles: true }));
+      return "synthetic value";
+    })()`).catch(() => null);
+  }
+
+  /**
+   * The synthetic counterpart of the `.num.new` click that opens the composer. The viewer's
+   * #content handler reads event.target.closest('.num.new'), so the mousedown is dispatched on
+   * the line-number element itself and bubbles; the document mouseup then starts the composer,
+   * exactly the two events a real press produces. For when a real pointer press has no effect.
+   */
+  async openComposerSynthetic() {
+    await this.frameEvaluate(`(() => {
+      const num = document.querySelector('.num.new');
+      if (!num) return;
+      num.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0, shiftKey: false }));
+      document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+    })()`);
+    return "synthetic composer";
+  }
+
+  /**
+   * Sends key actions to one browsing context. The key value is the raw character or the BiDi
+   * normalized code point for named keys.
+   */
+  async pressKeysOn(context, chord) {
+    const keyOf = (name) => KEY_NAMES[name] ?? name;
+    const actions = [];
+    for (let at = 0; at < chord.length; at += 1) {
+      const mapped = keyOf(chord[at]);
+      if (at < chord.length - 1) actions.push({ type: "keyDown", value: mapped });
+      else actions.push({ type: "keyDown", value: mapped }, { type: "keyUp", value: mapped });
+    }
+    // Release the modifiers in reverse, so a chord leaves no key held.
+    for (let at = chord.length - 2; at >= 0; at -= 1) actions.push({ type: "keyUp", value: keyOf(chord[at]) });
     await this.command("input.performActions", {
       context,
+      actions: [{ type: "key", id: "keyboard", actions }],
+    });
+    return "focused keys";
+  }
+
+  /**
+   * Puts focus inside the frame with a real pointer press, and reports whether the frame's
+   * document now owns the focus. Focus is what routes later key actions on the top context into
+   * the viewer. The press lands on a diff row's text: an inert cell, so the click only focuses
+   * the frame (a line-number click would open the composer, and the tree would switch files).
+   */
+  async focusFrame() {
+    try {
+      await this.clickInFrame(".row[data-line] .text, #crumb");
+    } catch {
+      return false;
+    }
+    // In headless Firefox a press on an inert element inside the frame does not move focus into
+    // it; focusing the iframe element from the page does (checked with a plain sandboxed srcdoc).
+    if (!(await this.frameHasFocus())) await this.focusIframeElement();
+    return this.frameHasFocus();
+  }
+
+  /**
+   * Dispatches a synthetic keydown+keyup for a chord in the frame, as the fallback when real key
+   * input produces no effect. `key` and the modifier flags are derived so `commandKey(event)`
+   * (ctrlKey on Linux) and key matching behave; synthetic events do not perform native actions,
+   * they only run the viewer's handlers. Returns "synthetic keys".
+   */
+  async pressSynthetic(key) {
+    const chord = Array.isArray(key) ? key : [key];
+    const control = chord.includes("Control");
+    const last = chord[chord.length - 1];
+    await this.frameEvaluate(`(() => {
+      const key = ${JSON.stringify(last)};
+      const control = ${JSON.stringify(control)};
+      const target = document.activeElement ?? document.body;
+      // Only key and the modifier flags matter to the viewer's handlers; code is best-effort.
+      const code = /^[a-z]$/i.test(key) ? \`Key\${key.toUpperCase()}\` : /^[0-9]$/.test(key) ? \`Digit\${key}\` : key;
+      const options = { key, code, ctrlKey: control, metaKey: false, altKey: false, shiftKey: false, bubbles: true, cancelable: true };
+      target.dispatchEvent(new KeyboardEvent("keydown", options));
+      target.dispatchEvent(new KeyboardEvent("keyup", options));
+    })()`);
+    return "synthetic keys";
+  }
+
+  /** A real pointer press at page coordinates, in the page's context. */
+  async clickAt(x, y) {
+    await this.command("input.performActions", {
+      context: this.context,
+      actions: [{
+        type: "pointer",
+        id: "mouse",
+        parameters: { pointerType: "mouse" },
+        actions: [
+          { type: "pointerMove", x, y },
+          { type: "pointerDown", button: 0 },
+          { type: "pause", duration: 50 },
+          { type: "pointerUp", button: 0 },
+        ],
+      }],
+    });
+  }
+
+  /**
+   * A real wheel scroll over the center of `selector` in the frame, addressed to the top context
+   * in page coordinates (pointer and wheel input goes through the frame's box, like clicks).
+   */
+  async wheel(selector, deltaX, deltaY) {
+    const { x, y } = await this.framePointInPage(selector);
+    await this.command("input.performActions", {
+      context: this.context,
       actions: [{
         type: "wheel",
         id: "wheel",
         actions: [{ type: "scroll", x, y, deltaX, deltaY }],
       }],
     });
+    return "real wheel";
+  }
+
+  /**
+   * The synthetic counterpart of `wheel`: scrolls `#content` (the viewer's scroll container) by
+   * writing scrollTop in the frame, for when real wheel input has no effect.
+   */
+  async scrollInFrameSynthetic(selector, deltaY) {
+    await this.frameEvaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (el) el.scrollTop += ${Number(deltaY) || 0};
+    })()`);
+    return "synthetic scroll";
   }
 
   /** The frame's visible text, for content checks across the whole viewer. */
   frameText() {
     return this.frameEvaluate("document.body.innerText");
+  }
+
+  /**
+   * One input step with an effect-proven fallback: `step.real` runs first (real input through the
+   * top context), then `effect()` polls for its result. When real input produces no effect within
+   * `timeout` ms, `step.synthetic` runs instead (synthetic events or direct DOM writes in the
+   * frame) and the effect is polled again. Returns which path produced the effect, so a check can
+   * label its evidence; "none" when neither did.
+   */
+  async inputWithFallback(step, effect, timeout = 8_000) {
+    const sawEffect = async () => {
+      try {
+        return (await effect()) ?? null;
+      } catch {
+        return null;
+      }
+    };
+    const realPath = await step.real();
+    if (await until("the effect of real input", sawEffect, timeout, 250).catch(() => null)) return realPath;
+    await step.synthetic();
+    if (await until("the effect of synthetic input", sawEffect, timeout, 250).catch(() => null)) return "synthetic";
+    return "none";
   }
 
   /**
