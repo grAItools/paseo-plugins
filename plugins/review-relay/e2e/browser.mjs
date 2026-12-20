@@ -484,8 +484,7 @@ export class Browser {
 
   /**
    * The console entries captured so far: `{level, text, realm, context, time}`. `context` is the
-   * browsing context (the page, or the frame's), so the pane's `[review-relay pane]` lines are
-   * told apart from the viewer page's own.
+   * browsing context (the page, or the frame's), so host and viewer-frame messages can be told apart.
    */
   consoleEntries() {
     return [...this.console];

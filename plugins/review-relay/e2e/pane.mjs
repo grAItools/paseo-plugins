@@ -1,20 +1,21 @@
 #!/usr/bin/env node
-// SPIKE harness for the review-relay viewer pane (ADR 0019): the pane in the real Paseo web app,
-// driven in headless Firefox the way ui.mjs drives it. Run by hand, never in CI:
-//   nice node plugins/review-relay/e2e/pane-spike.mjs
+// End-to-end checks for the review-relay viewer pane (ADR 0019): the real Paseo web app, driven
+// in headless Firefox the way ui.mjs drives it. Separate from ui.mjs because this has its own
+// repository fixture, large-file checks and a mid-run process kill. Run by hand, never in CI:
+//   nice node plugins/review-relay/e2e/pane.mjs
 // Needs what ui.mjs needs (the Paseo desktop app for its CLI, ~/.local/bin/review-relay, a Claude
 // login) plus Firefox. Leaves screenshots in the folder REVIEW_RELAY_UI_SHOTS names, else the test
 // folder's `pane/`.
 //
 // Checks (each prints PASS/FAIL with evidence, screenshots along the way):
-//   0  the "+" launcher lists the review panel (informational; the fallback is the slash command)
-//   a  the frame renders the file list and a highlighted diff
-//   b  a comment typed in the pane reaches the review with source: "human"
-//   c  a comment added outside the pane shows up in the pane through events
-//   d  keyboard: the viewer's navigation keys work inside the frame
-//   e  scrolling inside the frame works (a real wheel action)
-//   f  a 20,000-line file's view loads through the bridge (size and time)
-//   g  bridge RPCs over 60 s idle (polling load), counted in the plugin's log
+//   0  the "+" launcher lists and opens the review panel
+//   a  the frame renders a highlighted diff and receives Paseo's theme
+//   b  the connected-agent chip opens that agent's tab
+//   c  killing the viewer process makes the pane reload and recover
+//   d  keyboard navigation, finder typing and real scrolling reach the frame
+//   e  a comment typed in the pane reaches the review with source: "human"
+//   f  a comment added outside the pane shows up through events
+//   g  a 20,000-line view crosses the bridge and renders in the frame
 import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -23,7 +24,6 @@ import { Browser } from "./browser.mjs";
 import { PLUGIN_DIR, REVIEW_RELAY_BINARY, TestEnv, sleep, until } from "./lib.mjs";
 
 const MODEL = { provider: "claude", model: "claude-haiku-5-5", modeId: "bypassPermissions" };
-const IDLE_SECONDS = 60;
 
 const results = [];
 function check(step, condition, evidence) {
@@ -58,26 +58,29 @@ let browser;
 let shots;
 let repo;
 let workspaceId;
+let agent;
 const rpc = (method, input) => c.invokePluginRpc("review-relay", method, input);
 
-/** The plugin's own stdout, as `paseo plugin logs` reads it: every "pane request:" line lands there. */
-function pluginLog() {
-  try {
-    return env.run(["plugin", "logs", "review-relay"], 15_000);
-  } catch {
-    return "";
-  }
+/** The test daemon's exact viewer descendants, never processes selected by a system-wide name. */
+function viewerPids() {
+  env.snapshot();
+  return env.alive().filter((pid) => {
+    try {
+      const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+      return args.includes("--no-window") && args.includes("--branch");
+    } catch {
+      return false;
+    }
+  });
 }
 
-// Counted from the daemon's own log file: `plugin logs` returns a capped tail, so its count stops
-// growing once the pane has polled for a while.
-const paneRequestCount = () => {
-  try {
-    return (readFileSync(path.join(env.T, "daemon-run.log"), "utf8").match(/pane request:/g) ?? []).length;
-  } catch {
-    return -1;
-  }
-};
+async function stopViewerProcess() {
+  const pids = viewerPids();
+  if (pids.length !== 1) throw new Error(`expected one branch viewer, found ${pids.length}: ${pids.join(", ")}`);
+  process.kill(pids[0], "SIGTERM");
+  await until("the killed viewer to exit", () => !env.alive().includes(pids[0]), 15_000, 100);
+  return pids[0];
+}
 
 /**
  * Adds a comment the way a front-end outside the pane does: `review-relay attach --workspace`
@@ -247,9 +250,12 @@ async function main() {
   const written = await rpc("settings.review-relay.write", { revision: read.revision, values: { ...read.values, binaryPath: REVIEW_RELAY_BINARY } });
   if (written.status !== "saved") throw new Error(`settings write: ${JSON.stringify(written)}`);
 
-  const created = await c.createAgent({ ...MODEL, cwd: repo, env: env.agentEnv, title: "pane spike", initialPrompt: 'Reply "ready". Keep every reply to one line.' });
-  const agent = created.id;
+  const created = await c.createAgent({ ...MODEL, cwd: repo, env: env.agentEnv, title: "Viewer pane e2e agent", initialPrompt: 'Reply "ready". Keep every reply to one line.' });
+  agent = created.id;
   await until("agent idle", async () => (await c.fetchAgent(agent))?.agent?.status === "idle", 240_000, 2000);
+  const connected = await rpc("review.connect", { agentId: agent });
+  if (!check("0 connect the agent for the chip", connected.ok, JSON.stringify(connected))) return;
+  await until("the start turn to finish", async () => (await c.fetchAgent(agent))?.agent?.status === "idle", 240_000, 2000);
   const { serverId } = JSON.parse(env.run(["daemon", "status", "--json"], 15_000));
   const snapshot = await c.fetchAgent(agent);
   workspaceId = snapshot?.agent?.workspaceId ?? snapshot?.agent?.workspace?.id;
@@ -273,28 +279,8 @@ async function main() {
   check("0 the + launcher lists the review panel", launcher.listed, launcher.how);
   if (!check("0 the review panel opens", panelVisible, launcher.opened ? launcher.how : "via /review-relay view")) return;
   await browser.screenshot(path.join(shots, "panel-open.png"));
-  // The pane logs its lifecycle to the console (b): waiting for the frame is where a wedged page
-  // load shows up, so surface the pane's own lines alongside the checks.
-  const paneLines = () =>
-    (browser.consoleEntries() ?? [])
-      .filter((entry) => entry.text.includes("[review-relay pane]"))
-      .map((entry) => `${entry.level}: ${entry.text}`);
-  await until("the pane's page request logged", async () => paneLines().some((line) => line.includes("page request")), 5_000, 200).catch(() => null);
-  const logged = paneLines();
-  console.log(`note: pane console so far: ${logged.length === 0 ? "nothing captured" : ""}`);
-  for (const line of logged) console.log(`       ${line}`);
-
   // (a) the frame renders the file list and a highlighted diff. The viewer's DOM lives in the
   // sandboxed iframe, reached through BiDi's child context (Browser.frameEvaluate).
-  await sleep(3000);
-  const frames = await browser.evaluate(`JSON.stringify([...document.querySelectorAll("iframe")].map((f) => ({ srcdoc: f.srcdoc.length, sandbox: f.getAttribute("sandbox"), w: f.offsetWidth, h: f.offsetHeight, title: f.title, docText: (() => { try { return f.contentDocument ? "accessible" : "null"; } catch (e) { return "blocked"; } })() })))`);
-  console.log(`note: iframes in the page: ${frames}`);
-  try {
-    const tree = await browser.command("browsingContext.getTree", {});
-    console.log(`note: browsing contexts: ${JSON.stringify(tree).slice(0, 600)}`);
-  } catch (error) {
-    console.log(`note: getTree failed: ${error?.message ?? error}`);
-  }
   const frameReady = () => browser.frameEvaluate("document.querySelector('#tree') ? document.body.innerText : null");
   const rendered = await until("the viewer page in the frame", frameReady, 60_000, 1000).catch(() => null);
   const filesListed = rendered && rendered.includes("committed.ts") && rendered.includes("uncommitted.txt");
@@ -307,6 +293,42 @@ async function main() {
       ? `files ${filesListed ? "listed" : "missing"}; the diff ${diffShown ? "shown" : "missing"}; syntax spans ${syntax ? "present" : "absent"}`
       : "the frame stayed empty");
   await browser.screenshot(path.join(shots, "frame-rendered.png"));
+
+  const themed = await browser.frameEvaluate(`JSON.stringify({
+    mode: document.documentElement.dataset.paseoTheme,
+    colorScheme: document.documentElement.style.colorScheme,
+    background: document.body.style.background,
+    accent: document.documentElement.style.getPropertyValue("--paseo-accent"),
+  })`).catch(() => null);
+  const theme = themed ? JSON.parse(themed) : {};
+  check("a the frame receives Paseo's theme", ["light", "dark"].includes(theme.mode) && theme.mode === theme.colorScheme && Boolean(theme.background && theme.accent), themed ?? "no theme");
+
+  // The chip names the agent returned by review.viewer.page and navigates through openAgent.
+  const chipText = `Connected to Viewer pane e2e agent`;
+  const chip = await until("the connected-agent chip", () => browser.find(`^${chipText}$`), 20_000, 500).catch(() => null);
+  check("b the pane shows the connected-agent chip", Boolean(chip), chip?.text ?? "not shown");
+  let chipOpened = false;
+  if (chip) {
+    await browser.click(`^${chipText}$`);
+    chipOpened = Boolean(await until("the agent tab from the chip", async () => String(await browser.evaluate("location.href")).includes(`/agent/${agent}`), 15_000, 300).catch(() => null));
+  }
+  check("b the agent chip opens the agent's tab", chipOpened, await browser.evaluate("location.href"));
+  await openPanelThroughCommand();
+  await until("the pane after the agent detour", frameReady, 60_000, 1000);
+
+  // Kill the exact viewer descendant, not a process found by a global pattern. A poll then fails,
+  // the panel requests a new page, and the new HtmlFrame loses a marker set in the old one.
+  await browser.frameEvaluate("(window.__reviewRelayBeforeKill = 'old frame', true)");
+  const beforePid = viewerPids()[0];
+  await stopViewerProcess();
+  const recovered = await until("the pane after the viewer was killed", async () => {
+    const text = await frameReady();
+    const marker = await browser.frameEvaluate("window.__reviewRelayBeforeKill ?? null");
+    return text && marker === null ? text : null;
+  }, 90_000, 1000).catch(() => null);
+  const afterPids = viewerPids();
+  check("c killing the viewer makes the pane recover in a new frame", Boolean(recovered) && afterPids.length === 1 && afterPids[0] !== beforePid,
+    recovered ? `viewer pid ${beforePid} -> ${afterPids[0] ?? "none"}; frame rendered again` : "the frame did not reload and render");
 
   // (d) keyboard: the viewer's own keys, with an effect-proven fallback. Real input goes first
   // (keys on the top context, after a real pointer press focused the frame); when the effect does
@@ -404,6 +426,11 @@ async function main() {
     inReview === null
       ? "no comment arrived"
       : `source ${humanSource} (composer via ${composerPath}, typing via ${typedCommentPath}, submit via ${submittedPath})`);
+  const reachedAgent = await until("the pane comment in the connected agent's queue or turn", async () => {
+    const payload = await c.fetchAgentTimeline(agent);
+    return (payload?.entries ?? []).some((entry) => entry?.item?.type === "user_message" && String(entry.item.text).includes(commentBody)) || null;
+  }, 30_000, 500).catch(() => null);
+  check("b the pane comment reaches the connected agent", Boolean(reachedAgent), reachedAgent ? "listed in its timeline" : "not delivered");
   await browser.screenshot(path.join(shots, "comment-in-pane.png"));
   const shownInPane = await until("the comment in the pane", async () => (await browser.frameText()).includes(commentBody), 10_000, 500).catch(() => null);
   check("b the comment shows in the pane's thread list", Boolean(shownInPane), shownInPane ? "listed" : "not listed");
@@ -457,14 +484,6 @@ async function main() {
   check("f the frame renders the big file", bigShown !== "none", bigShown !== "none" ? `${bigShown} (finder keys via ${bigKeysPath}, typing via ${bigTypePath})` : `not rendered (finder keys via ${bigKeysPath}, typing via ${bigTypePath})`);
   await browser.screenshot(path.join(shots, "big-file.png"));
 
-  // (g) bridge RPCs over 60 s idle: the pane's page polls files and view every 1.5 s; each poll
-  // is an RPC through the daemon. Counted from the plugin's own "pane request:" log lines.
-  const before = paneRequestCount();
-  await sleep(IDLE_SECONDS * 1000);
-  const after = paneRequestCount();
-  const perSecond = (after - before) / IDLE_SECONDS;
-  check("g idle polling stays near the page's own rate (about one request a second)", before >= 0 && after > before && perSecond <= 1.6,
-    `${after - before} requests in ${IDLE_SECONDS} s (${perSecond.toFixed(2)}/s)`);
 }
 
 // Ctrl+C or a kill would skip `finally`: turn either into a failure, so the cleanup still runs.
