@@ -276,7 +276,7 @@ async function main() {
     await openPanelThroughCommand();
     panelVisible = Boolean(await until("the panel", () => browser.find("^Review$"), 20_000, 500).catch(() => null));
   }
-  check("0 the + launcher lists the review panel", launcher.listed, launcher.how);
+  check("0 the tab menu lists the review panel", launcher.listed, launcher.how);
   if (!check("0 the review panel opens", panelVisible, launcher.opened ? launcher.how : "via /review-relay view")) return;
   await browser.screenshot(path.join(shots, "panel-open.png"));
   await browser.click("^Review$");
@@ -330,7 +330,8 @@ async function main() {
   }
   check("b the agent chip opens the agent's tab", chipOpened, `${await browser.evaluate("location.href")} (in-workspace tab)`);
   await openPanelThroughCommand();
-  await until("the pane after the agent detour", frameReady, 60_000, 1000);
+  const reopened = await until("the pane after the agent detour", frameReady, 60_000, 1000).catch(() => null);
+  check("b /review-relay view reopens the pane", Boolean(reopened), reopened ? "the viewer rendered again" : "the viewer did not render again");
 
   // Kill the exact viewer descendant, not a process found by a global pattern. The viewer comes
   // back in a document that does not have our marker. A native reload can reuse the same React
@@ -467,14 +468,19 @@ async function main() {
   // only the selected file's threads, so the body would never appear on another file.
   const outsideBody = `outside comment ${Date.now()}`;
   const onFile = (await selectedFile()) ?? "tall.txt";
+  await browser.frameEvaluate("(window.__reviewRelayEventDocument = 'same document', true)");
   await outsideComment(outsideBody, 0, onFile);
-  const viaEvents = await until("the outside comment in the pane", async () => (await browser.frameText()).includes(outsideBody), 20_000, 1000).catch(() => null);
+  const viaEvents = await until("the outside comment in the pane", async () => {
+    const text = await browser.frameText();
+    const marker = await browser.frameEvaluate("window.__reviewRelayEventDocument ?? null");
+    return text.includes(outsideBody) && marker === "same document" ? text : null;
+  }, 20_000, 1000).catch(() => null);
   check("c a comment added outside the pane shows up through events", Boolean(viaEvents),
-    viaEvents ? `shown without a reload (on ${onFile})` : `never appeared (on ${onFile})`);
+    viaEvents ? `shown without a reload (on ${onFile})` : `not shown by events on the same document (on ${onFile})`);
   await browser.screenshot(path.join(shots, "outside-comment.png"));
 
-  // (f) a 20,000-line new file's view loads through the bridge: size and time.
-  writeFileSync(path.join(repo, "big.txt"), `${Array.from({ length: 20_000 }, (_, i) => `line ${i + 1} of the big file`).join("\n")}\n`);
+  // (f) a 20,000-line new file's view, deliberately above the 1 Mi-char sharding threshold, loads.
+  writeFileSync(path.join(repo, "big.txt"), `${Array.from({ length: 20_000 }, (_, i) => `line ${i + 1} of the big file ${"x".repeat(70)}`).join("\n")}\n`);
   const sizeStart = performance.now();
   const bigView = await until("the big view through the bridge", async () => {
     const answer = await rpc("review.viewer.request", {
@@ -488,7 +494,9 @@ async function main() {
   const sizeMs = Math.round(performance.now() - sizeStart);
   const bytes = bigView ? JSON.stringify(bigView.body).length : 0;
   check("f a 20,000-line view loads through the bridge", Boolean(bigView),
-    bigView ? `${(bytes / 1024 / 1024).toFixed(2)} MB in ${sizeMs} ms` : "no answer");
+    bigView
+      ? `${(bytes / 1024 / 1024).toFixed(2)} MB in ${sizeMs} ms; ${bytes > Math.floor(1024 * 1024) ? "sharded" : "unsharded"}`
+      : "no answer");
   // And the frame can show it: open the file through the viewer's finder, the same effect-proven
   // way. The viewer polls files every 1.5 s, so wait until big.txt is among them first.
   await until("big.txt listed", async () => (await browser.frameText()).includes("big.txt"), 30_000, 1000).catch(() => null);

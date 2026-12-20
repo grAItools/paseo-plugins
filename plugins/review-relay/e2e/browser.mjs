@@ -52,11 +52,16 @@ export class Browser {
       stdio: ["ignore", "ignore", "pipe"],
       env: { ...process.env, MOZ_HEADLESS: "1" },
     });
+    let spawnError = null;
+    browser.process.once("error", (error) => {
+      spawnError = error;
+    });
     let stderr = "";
     browser.process.stderr.on("data", (chunk) => {
       stderr += chunk;
     });
     await until("Firefox's WebDriver BiDi", () => {
+      if (spawnError) throw new Error(`could not start Firefox: ${spawnError.message}`, { cause: spawnError });
       if (browser.process.exitCode !== null) throw new Error(`firefox exited with ${browser.process.exitCode}: ${stderr.slice(-500)}`);
       return stderr.includes("WebDriver BiDi listening");
     }, 60_000, 250);
