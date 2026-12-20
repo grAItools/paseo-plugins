@@ -1490,6 +1490,36 @@ test("the viewer agent lookup and changes follow connect and disconnect", async 
   assert.deepEqual(changed, [ROOT, ROOT]);
 });
 
+test("archiving the connected agent clears the viewer chip and emits its change", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  const changed: string[] = [];
+  const unsubscribe = c.onConnectionChange((root) => changed.push(root));
+  t.after(unsubscribe);
+  h.agents.records.get("a")!.snapshot.archived = true;
+
+  await c.forgetAgent("a");
+  assert.deepEqual(changed, [ROOT]);
+  assert.equal(await c.connectedAgent(ROOT), null);
+});
+
+test("a takeover updates the viewer chip and emits its change", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  h.agents.add("b", { title: "Second reviewer" });
+  t.after(() => cleanup(h));
+  assert.equal((await c.connect("a")).ok, true);
+  const changed: string[] = [];
+  const unsubscribe = c.onConnectionChange((root) => changed.push(root));
+  t.after(unsubscribe);
+
+  assert.equal((await c.connect("b")).ok, true);
+  assert.deepEqual(changed, [ROOT]);
+  assert.deepEqual(await c.connectedAgent(ROOT), { id: "b", title: "Second reviewer" });
+});
+
 // ---------------------------------------------------------------------------------------------
 // reload on connect
 

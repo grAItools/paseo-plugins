@@ -127,25 +127,6 @@ export function inlinePage(html: string, files: { path: string; body: string }[]
   return out;
 }
 
-// ---- Chunking ----------------------------------------------------------------------------------
-
-/** Host-to-page messages are 4 MB at most in `HtmlFrame`; keep clear with 3.5 MB pieces. */
-export const CHUNK_SIZE = 3.5 * 1024 * 1024;
-
-/**
- * Splits one host-to-page message when its JSON exceeds `size` characters: the shim reassembles
- * `{shard: {id, count}, index, piece}` messages by concatenating the pieces in order. A message
- * that fits is returned alone. Pieces are raw JSON text, so concatenation is exact.
- */
-export function chunkMessage(message: unknown, size = CHUNK_SIZE): unknown[] {
-  const whole = JSON.stringify(message);
-  if (whole === undefined || whole.length <= size) return [message];
-  const id = Math.random().toString(36).slice(2);
-  const pieces: string[] = [];
-  for (let at = 0; at < whole.length; at += size) pieces.push(whole.slice(at, at + size));
-  return pieces.map((piece, index) => ({ shard: { id, count: pieces.length }, index, piece }));
-}
-
 // ---- The service -------------------------------------------------------------------------------
 
 /**
@@ -500,7 +481,12 @@ export const SHIM = String.raw`
     }
   }
 
-  const hostReady = Promise.withResolvers();
+  // Older iOS/Android WebViews have Promise but no Promise.withResolvers.
+  const hostReady = {};
+  hostReady.promise = new Promise((resolve, reject) => {
+    hostReady.resolve = resolve;
+    hostReady.reject = reject;
+  });
   send({ type: "hello" });
 
   // fetch: only the page's own /v1 calls cross the bridge; anything else stays native.
@@ -509,7 +495,11 @@ export const SHIM = String.raw`
     const url = typeof input === "string" ? input : input.url;
     if (!String(url).startsWith("/v1/")) return nativeFetch(input, init);
     const id = nextId++;
-    const answer = Promise.withResolvers();
+    const answer = {};
+    answer.promise = new Promise((resolve, reject) => {
+      answer.resolve = resolve;
+      answer.reject = reject;
+    });
     pending.set(id, (message) => {
       if (message.type === "response") answer.resolve(message);
       else answer.reject(new Error(message.message));

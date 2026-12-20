@@ -46,3 +46,16 @@ test("a second hello in the same generation, from a reloaded document, is answer
   assert.equal(handshake.claimReady(), true);
   assert.equal(handshake.claimReady(), false);
 });
+
+test("a repeated hello advances the document epoch and rejects older responses", () => {
+  const handshake = new ViewerHandshake();
+  assert.equal(handshake.epoch, 0);
+  handshake.noteHello();
+  const first = handshake.epoch;
+  assert.equal(first, 1);
+  assert.equal(handshake.ownsResponse(first), true);
+  handshake.noteHello();
+  assert.equal(handshake.epoch, 2);
+  assert.equal(handshake.ownsResponse(first), false, "the previous document's ids cannot settle new requests");
+  assert.equal(handshake.ownsResponse(2), true);
+});

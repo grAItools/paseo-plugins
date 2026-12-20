@@ -21,6 +21,8 @@ import {
 } from "../shared/contracts.ts";
 import { viewerErrorAdvice } from "./viewer-errors.ts";
 import { ViewerHandshake } from "./viewer-handshake.ts";
+import { ViewerRecovery } from "./viewer-recovery.ts";
+import { shard } from "./viewer-shard.ts";
 import { viewerFrameTheme, type ViewerFrameTheme } from "./viewer-theme.ts";
 
 /** Panel params: `{}` is valid, so the pane shows in the "+" launcher. */
@@ -48,19 +50,6 @@ type HostMessage =
   | { v: 1; type: "event"; name: "open" | "state" | "navigate"; data?: unknown }
   | { v: 1; shard: { id: string; count: number }; index: number; piece: string };
 
-/** The shim reassembles sharded messages from pieces of at most this many characters. */
-const PIECE_CHARS = 3.5 * 1024 * 1024;
-
-/** Splits one host message when its JSON is too big for the frame's 4 MB limit. */
-function shard(message: HostMessage): HostMessage[] {
-  const whole = JSON.stringify(message);
-  if (whole.length <= PIECE_CHARS) return [message];
-  const id = Math.random().toString(36).slice(2);
-  const pieces: string[] = [];
-  for (let at = 0; at < whole.length; at += PIECE_CHARS) pieces.push(whole.slice(at, at + PIECE_CHARS));
-  return pieces.map((piece, index) => ({ v: 1, shard: { id, count: pieces.length }, index, piece }) as HostMessage);
-}
-
 export function ViewerPanel({
   theme,
   layout,
@@ -75,7 +64,6 @@ export function ViewerPanel({
   const frameOutboxRef = useRef<{ frame: ui.HtmlFrameHandle; message: HostMessage }[]>([]);
   const mountedRef = useRef(true);
   const loadSequenceRef = useRef(0);
-  const recoveryAttemptedRef = useRef(false);
   const [errors, setErrors] = useState<string[]>([]);
   const [clipboard, setClipboard] = useState<string | null>(null);
   const [browserError, setBrowserError] = useState<string | null>(null);
@@ -149,6 +137,7 @@ export function ViewerPanel({
     setBrowserError(null);
     const timeout = setTimeout(() => {
       if (!mountedRef.current || loadSequenceRef.current !== sequence) return;
+      recoveryRef.current.pageLoadFailed();
       setPageState({
         status: "error",
         error: `no answer from review.viewer.page in ${PAGE_TIMEOUT_MS / 1000} s`,
@@ -163,6 +152,7 @@ export function ViewerPanel({
           setAgent(answer.agent ?? null);
           setPageState({ status: "ok", html: answer.html, generation: sequence });
         } else {
+          recoveryRef.current.pageLoadFailed();
           setPageState({
             status: "error",
             error: answer.error ?? "the viewer returned no page",
@@ -173,6 +163,7 @@ export function ViewerPanel({
       (error: unknown) => {
         if (!mountedRef.current || loadSequenceRef.current !== sequence) return;
         clearTimeout(timeout);
+        recoveryRef.current.pageLoadFailed();
         setPageState({
           status: "error",
           error: error instanceof Error ? error.message : String(error),
@@ -182,13 +173,12 @@ export function ViewerPanel({
     );
   }, [hasFrame, kind, leaseId, workspaceId]);
 
+  const recovery = useMemo(() => new ViewerRecovery(loadPage), [loadPage]);
+  const recoveryRef = useRef(recovery);
+  recoveryRef.current = recovery;
   const recover = useCallback(() => {
-    // Many polls can fail together. One page call covers the burst; a successful bridged request
-    // rearms recovery for a later burst. A failed recovery stays as an error, never a retry loop.
-    if (recoveryAttemptedRef.current) return;
-    recoveryAttemptedRef.current = true;
-    loadPage();
-  }, [loadPage]);
+    recoveryRef.current.recover();
+  }, []);
   const recoverRef = useRef(recover);
   recoverRef.current = recover;
 
@@ -236,7 +226,7 @@ export function ViewerPanel({
 
   useEffect(() => {
     if (!hasFrame) return;
-    recoveryAttemptedRef.current = false;
+    recoveryRef.current.reset();
     loadPage();
     return () => {
       loadSequenceRef.current += 1;
@@ -255,7 +245,7 @@ export function ViewerPanel({
   }, [frameTheme, postToFrame]);
 
   const retry = useCallback(() => {
-    recoveryAttemptedRef.current = false;
+    recoveryRef.current.reset();
     loadPage();
   }, [loadPage]);
 
@@ -304,6 +294,7 @@ export function ViewerPanel({
       if (decoded.type === "request") {
         const targetFrame = frameRef.current;
         const sequence = loadSequenceRef.current;
+        const epoch = handshakeRef.current.epoch;
         void request({
           workspaceId,
           kind,
@@ -312,7 +303,8 @@ export function ViewerPanel({
           ...(decoded.body === undefined ? {} : { body: decoded.body }),
         })
           .then((answer) => {
-            if (loadSequenceRef.current === sequence) recoveryAttemptedRef.current = false;
+            if (!handshakeRef.current.ownsResponse(epoch)) return;
+            if (loadSequenceRef.current === sequence) recoveryRef.current.requestSucceeded();
             const response: HostMessage = {
               v: 1,
               type: "response",
@@ -323,6 +315,7 @@ export function ViewerPanel({
             if (targetFrame) for (const piece of shard(response)) postToFrame(targetFrame, piece);
           })
           .catch((error: unknown) => {
+            if (!handshakeRef.current.ownsResponse(epoch)) return;
             const message = error instanceof Error ? error.message : String(error);
             const failure: HostMessage = { v: 1, type: "error", id: decoded.id, message };
             if (targetFrame) for (const piece of shard(failure)) postToFrame(targetFrame, piece);

@@ -4,8 +4,9 @@ import test from "node:test";
 import vm from "node:vm";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { allowedRequest, chunkMessage, forceHumanSource, inlinePage, PAGE_ASSETS, SHIM, ViewerPane } from "./pane.ts";
+import { allowedRequest, forceHumanSource, inlinePage, PAGE_ASSETS, SHIM, ViewerPane } from "./pane.ts";
 import { type ViewerChild, Viewers } from "./viewer.ts";
+import { shard } from "../client/viewer-shard.ts";
 
 // The shim runs inside a fresh vm realm whose objects (Array, Object) differ from this one, so the
 // strict import's deepEqual fails on prototype identity: the loose one is the check for its values.
@@ -121,36 +122,16 @@ test("reads and non-comment writes keep their body", () => {
   assert.deepEqual(forceHumanSource("POST", "/v1/comments", ["array"]), ["array"]);
 });
 
-test("chunkMessage passes small messages through", () => {
-  const message = { v: 1, type: "response", id: 3, status: 200, body: { files: [] } };
-  assert.deepEqual(chunkMessage(message), [message]);
-});
-
-test("chunkMessage shards a big message into ordered pieces that reassemble exactly", () => {
-  const message = { v: 1, type: "response", id: 4, status: 200, body: "x".repeat(1000) };
-  const pieces = chunkMessage(message, 300);
-  assert.ok(pieces.length > 3, `sharded into ${pieces.length} pieces`);
-
-  // Narrow each piece once; the shard header and piece text are the contract with the shim.
-  const shardPieces = pieces.map((piece) => {
-    assert.ok(typeof piece === "object" && piece !== null && "shard" in piece && "index" in piece && "piece" in piece, "a shard message");
-    const { shard, index, piece: text } = piece as { shard: { id: string; count: number }; index: number; piece: string };
-    return { shard, index, text };
-  });
-  assert.deepEqual(
-    JSON.parse(shardPieces.map((piece) => piece.text).join("")),
-    message,
-  );
-  // Every piece is within the limit once wrapped as a message, and the headers agree.
-  for (const { shard, text } of shardPieces) {
-    assert.ok(text.length <= 300);
-    assert.equal(shard.count, shardPieces.length);
-  }
-  assert.equal(new Set(shardPieces.map((piece) => piece.shard.id)).size, 1);
-  assert.deepEqual(
-    shardPieces.map((piece) => piece.index),
-    [...shardPieces.keys()],
-  );
+test("the real shim reassembles client shards byte for byte", async () => {
+  const window = fakeWindow();
+  runShim(window);
+  const pending = window.fetch("/v1/view?path=quotes.ts");
+  await settle();
+  const request = posted<{ type: "request"; id: number }>(window, "request");
+  const message = { v: 1 as const, type: "response" as const, id: request.id, status: 200, body: "评审😀\"\\".repeat(400_000) };
+  for (const piece of shard(message)) post(window, piece);
+  const response = await pending;
+  looseDeepEqual(await response.text(), JSON.stringify(message.body));
 });
 
 // ---- ViewerPane.page, served by a fake viewer --------------------------------------------------
@@ -350,9 +331,9 @@ function fakeWindow(): FakeWindow {
   return window;
 }
 
-function runShim(window: FakeWindow) {
+function runShim(window: FakeWindow, PromiseImplementation: PromiseConstructor = Promise) {
   // Response is what the bridged fetch resolves with; the vm realm has no DOM globals.
-  vm.runInNewContext(SHIM.replace(/^\n/, ""), { window, navigator: window.navigator, Promise, Response }, { timeout: 2_000 });
+  vm.runInNewContext(SHIM.replace(/^\n/, ""), { window, navigator: window.navigator, Promise: PromiseImplementation, Response }, { timeout: 2_000 });
 }
 
 /** Posts a host message into the shim as the frame would. */
@@ -377,6 +358,20 @@ test("the shim sends hello, and a ready answer resolves the EventSource's open",
   await settle();
   looseDeepEqual(seen, ["open"]);
   assert.equal(source.readyState, 1);
+});
+
+test("the shim works without Promise.withResolvers on older WebViews", async () => {
+  const window = fakeWindow();
+  const LegacyPromise = function (executor: ConstructorParameters<PromiseConstructor>[0]) {
+    return new Promise(executor);
+  } as unknown as PromiseConstructor & { withResolvers: undefined };
+  LegacyPromise.withResolvers = undefined;
+  runShim(window, LegacyPromise);
+  const pending = window.fetch("/v1/files");
+  await settle();
+  const request = posted<{ type: "request"; id: number }>(window, "request");
+  post(window, { v: 1, type: "response", id: request.id, status: 200, body: { files: [] } });
+  looseDeepEqual(await (await pending).json(), { files: [] });
 });
 
 test("the shim applies the host theme and exposes it as Hello.theme", async () => {

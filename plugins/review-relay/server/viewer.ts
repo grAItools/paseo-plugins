@@ -150,6 +150,7 @@ export class Viewers {
     };
     const url = new Promise<string>((resolve, reject) => {
       let out = "";
+      let urlFound = false;
       let err = "";
       const timer = setTimeout(() => fail(new Error("the viewer printed no URL")), timeoutMs);
       timer.unref?.();
@@ -160,9 +161,12 @@ export class Viewers {
         void this.kill(child);
       };
       child.stdout?.on("data", (chunk: Buffer | string) => {
+        if (urlFound) return; // The first URL is the only stdout the plugin needs.
         out += chunk.toString();
         const match = URL_LINE.exec(out);
         if (match) {
+          urlFound = true;
+          out = "";
           clearTimeout(timer);
           resolve(match[1]!);
         }

@@ -7,11 +7,22 @@ export class ViewerHandshake {
   private attached = false;
   private loaded = false;
   private sent = false;
+  private epochValue = 0;
 
   /** A hello after ready means the frame reloaded its document (a native WebView can): answer it again. */
   noteHello(): void {
     this.hello = true;
     this.sent = false;
+    this.epochValue += 1;
+  }
+
+  get epoch(): number {
+    return this.epochValue;
+  }
+
+  /** Only the document that created a request may consume its response or error. */
+  ownsResponse(epoch: number): boolean {
+    return epoch === this.epochValue;
   }
 
   setAttached(attached: boolean): void {
