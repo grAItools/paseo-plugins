@@ -81,8 +81,9 @@ From [ADR 0020](adr/0020-keep-threads-answered-in-place.md); neither adds state 
 
 ### Spikes and checks still to do
 
-- **Pane spike, rendering half.** Web done on 0.22.1, and desktop reported working by the user ([facts](facts.md#pane-spike)).
-  Left: the phone check, by the user after the release, and the lease and lifetime work the spike skipped.
+- **Pane spike, rendering half.** Web done on 0.22.1, and desktop reported working by the user
+  ([facts](facts.md#pane-spike)). Left: the phone check, by the user after the release, and the lease and lifetime
+  work the spike skipped.
 - **Use plain `useRpc` calls in the panel.** React Query stayed pending in a workspace panel; find out why before 0.5.0
   relies on it anywhere.
 - Spike 3 also checks the namespace import of `HtmlFrame` on the oldest app at hand.
