@@ -74,8 +74,8 @@ From [ADR 0020](adr/0020-keep-threads-answered-in-place.md); neither adds state 
   - A plain `import { HtmlFrame }` could break the whole client entry on an app without it, if the host links plugin
     imports as ESM. Instead the panel reads it from a namespace import, `import * as ui from
     "@getpaseo/plugin/client/ui"`, then `ui.HtmlFrame == null` (it is a `forwardRef` object, not a function). A
-    missing property is `undefined`, not a link error. When it is missing, the panel offers today's `openBrowser`. Spike 3 checks this on the oldest app at
-    hand.
+    missing property is `undefined`, not a link error. When it is missing, the panel offers today's `openBrowser`.
+    Spike 3 checks this on the oldest app at hand.
 - **The page depends on the viewer's HTML layout.** The plugin inlines the files the page names, so a renamed asset in a
   later Review Relay breaks inlining. Fail loudly and fall back to the browser tab.
 
