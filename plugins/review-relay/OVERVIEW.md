@@ -1,16 +1,20 @@
 Connects a Paseo agent to a Review Relay review, so the comment threads you write in the middle of the code reach the
 agent, and its answers appear in place. Needs Paseo 0.21.6 or later and Review Relay 0.11.0.
 
-Review Relay keeps one review per workspace root. VS Code (through the Review Relay extension, for example in
-paseo-vscode), the Review Relay viewer and the `review-relay` command line all join the same review. Run
-`/review-relay` in an agent to connect it to the review of its working directory. Each comment is then sent at once, as
-in GitHub's single comments; or you start a review, and comments are held until you submit it. The agent reads threads
-with the `review-relay` command, changes code if asked, and replies in the same threads. Messages are queued, so they
-never interrupt a running turn.
+Review Relay keeps one review per workspace root, and every front end joins it:
 
-Open **Review** from the workspace **+** or Ctrl+T tab menu, or run `/review-relay view`. Add `files` to show every file
-instead of the branch's changes. The pane follows Paseo's theme, shows the connected agent and recovers after a viewer
-failure. Desktop also has an **Open in browser tab** fallback. Phones have no browser fallback and are untested.
+- **Agent chat:** run `/review-relay` in an agent to connect it to the review of its working directory.
+- **Review pane:** open **Review** from the workspace **+** or Ctrl+T tab menu, or run `/review-relay view`. Add
+  `files` to show every file instead of the branch's changes. The pane follows Paseo's theme, shows the connected
+  agent and recovers after a viewer failure. Desktop also has an **Open in browser tab** fallback. Phones have no
+  browser fallback and are untested.
+- **VS Code:** in paseo-vscode's VS Code tab, the Review Relay extension shows the threads in the editor. Install its
+  VSIX from Review Relay's GitHub releases, in the same version as the binary, with **Install from VSIX…**; Open VSX
+  has only 0.4.3, which keeps a review of its own.
+
+Each comment is then sent at once, as in GitHub's single comments; or you start a review, and comments are held until
+you submit it. The agent reads threads with the `review-relay` command, changes code if asked, and replies in the same
+threads. Messages are queued, so they never interrupt a running turn.
 
 A pill above a connected agent's composer shows how many threads are waiting (or, in Review mode, not yet sent), whether
 the review can be reached, whether a message is on hold, and whether a send failed. Its popover switches Immediate and

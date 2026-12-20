@@ -6,6 +6,21 @@ review. You write comment threads in the middle of the code, in VS Code or in th
 told about them, answers in the same threads, and you see the answers in place. Requires Paseo 0.21.6 or later and
 Review Relay 0.11.0 or later.
 
+## Where you review
+
+Every front end joins the same review of the workspace's git root, so you can mix them:
+
+- **Agent chat:** `/review-relay` connects the agent, and `/review-relay review`, `submit`, `off` and `view` control
+  it (see [Use](#use)). A pill above the composer shows the state.
+- **Review pane:** **Review** in the workspace's **+** or Ctrl+T tab menu, or `/review-relay view [files]`, opens the
+  Review Relay viewer as a tab beside the agent. It shows the branch's changes, or every file with `files`, with the
+  comment threads.
+- **VS Code:** in the VS Code tab of the [paseo-vscode](https://github.com/BrandonGillis/paseo-vscode) plugin, the
+  Review Relay extension shows the threads in the editor. Install the extension's VSIX from [Review Relay's GitHub
+  releases](https://github.com/statiolake/review-relay/releases), in the same version as the binary: copy it to the
+  daemon machine and use **Install from VSIX…** in the Extensions view's **…** menu. Open VSX has only 0.4.3, which
+  keeps a review of its own. This plugin then uses the extension's binary (see [Setup](#setup)).
+
 ## Use
 
 - `/review-relay` in an agent connects it to the review of its working directory (the git top level). One agent is
