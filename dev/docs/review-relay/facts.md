@@ -275,7 +275,30 @@ input.
 - **Console.** No errors from the pane or the frame; one app warning, "[Plugins] Failed to load catalog … WebSocket not
   open", at start.
 
-**Rendering half, native.** Not done: the phone check needs the user.
+**Rendering half, desktop**, 2026-12-20. The user ran the manual checks in the 0.22.1 desktop app, with a pane-only
+build installed under its own plugin ID, and reports the pane "seems to work". The "+" click was not reported on
+separately.
+
+**Rendering half, native.** Not done: the user tries the phone app after the release.
+
+### Automating the app checks
+
+Evaluated 2026-12-20.
+- **Web: automated.** `pane-spike.mjs` drives Paseo's web app in headless Firefox over WebDriver BiDi, which reaches the
+  frame as a child browsing context. It covers everything above but the "+" click.
+- **Paseo's own browser tools** (`browser_*` over MCP, a tab in the desktop app): not usable for the pane. They were
+  probed with a page holding a `sandbox="allow-scripts"` srcdoc frame:
+  - the snapshot shows the frame as a bare `iframe` node with no refs inside;
+  - with the iframe focused from the page, `browser_keypress` did not reach the frame (the background tab's document
+    reports no focus);
+  - after a batch of calls the host stopped answering (15 s timeouts) until the tab was closed.
+  The route also needs an agent in the loop, so it cannot run as a script.
+- **Desktop (Electron).** Possible in principle: the app's Chromium accepts `--remote-debugging-port`, and the bundle
+  reads `PASEO_HOME`. Not tried: the app manages a built-in daemon (`manageBuiltInDaemon`), so a test run must be shown
+  not to touch the live one first. No Xvfb is installed, and the session runs on Wayland.
+- **Phones.** `adb` and `/dev/kvm` are present, but no SDK, emulator or device. Unknown: whether an installable Paseo
+  Android build exists, and whether its WebView can be inspected (release builds usually disable WebView debugging).
+  iOS needs macOS. The phone check stays manual.
 
 ### Held after Stop
 
