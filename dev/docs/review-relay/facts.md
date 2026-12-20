@@ -142,8 +142,8 @@ Read in 0.2's design, 2026-12-17. Facts are marked **read** (seen in source or d
   - it talks to the host by `postMessage` both ways, 4 MB per message;
   - its network access is limited to `https` and `wss` origins listed in `csp`, so `http://127.0.0.1` is impossible
     (`ui.d.ts:200-277`).
-- **`navigation.openBrowser` is Electron-only (read)**, and opens on the app's machine. That's why `/review-relay view`
-  can't work for a remote app today.
+- **`navigation.openBrowser` is Electron-only (read)**, and opens on the app's machine. That's why the browser fallback
+  cannot work for a remote app or a phone.
 - **The viewer page is small and funnels all its traffic through two places (read, RR `internal/viewer/assets/`):**
   - **Size:** `index.html` 6 KB, `app.js` 70 KB, `style.css` 20 KB, `highlight.min.js` 122 KB, all MIT.
   - **Traffic:** every HTTP call goes through one helper, `api(method, url, body)`, which calls `fetch`. Events come
@@ -159,6 +159,9 @@ Read in 0.2's design, 2026-12-17. Facts are marked **read** (seen in source or d
 - **DevHub (read).** Review Relay's own front-end doesn't embed the HTTP viewer. It runs a port of the page that talks
   only through a message bridge (`devhub/page/app.js`). This is the model chosen for the pane ([ADR
   0019](adr/0019-viewer-pane-over-plugin-rpc.md)).
+- **Paseo 0.21.6 has `HtmlFrame` in web (grep, 2026-12-20).** The mounted app's
+  `/tmp/.mount_paseo.azb9Z7/resources/app-dist/_expo/static/js/web/` bundle exports `HtmlFrame` from the client UI
+  module and defines it with `forwardRef`. The minimum requirement remains >=0.21.6, with the runtime guard retained.
 
 ## Agent tools
 
@@ -249,7 +252,8 @@ repository, reached from Node.
 - **Size.** `/v1/view` of a new 20,000-line file is 2.1 MB, about half of `HtmlFrame`'s 4 MB per message. The bridge
   splits larger answers into chunks.
 
-**Rendering half, web**, 2026-12-20 (`plugins/review-relay/e2e/pane-spike.mjs` on the `spike/viewer-pane` branch).
+**Rendering half, web**, 2026-12-20 (what became `plugins/review-relay/e2e/pane.mjs`, then on the `spike/viewer-pane`
+branch).
 Paseo 0.22.1's web app on a throwaway daemon, in headless Firefox over WebDriver BiDi. All 12 checks pass with real
 input.
 - **`HtmlFrame`** is a `forwardRef` component, an object, so `typeof ui.HtmlFrame === "function"` is false. The panel
@@ -272,8 +276,8 @@ input.
 - **Events.** A comment added through `review-relay attach` shows in the pane without a reload.
 - **Size.** A 20,000-line `/v1/view` (0.99 MB here) passes the bridge in 75 to 177 ms, and the frame renders the file.
 - **Idle cost.** The page polls about 1.2 requests a second through the bridge (70 to 78 in 60 s), each one an RPC.
-- **Console.** No errors from the pane or the frame; one app warning, "[Plugins] Failed to load catalog … WebSocket not
-  open", at start.
+- **Console.** No errors from the pane or the frame. At start the app warned, "[Plugins] Failed to load catalog …
+  WebSocket not open".
 
 **Rendering half, desktop**, 2026-12-20. The user ran the manual checks in the 0.22.1 desktop app, with a pane-only
 build installed under its own plugin ID, and reports the pane "seems to work". The "+" click was not reported on
@@ -284,8 +288,8 @@ separately.
 ### Automating the app checks
 
 Evaluated 2026-12-20.
-- **Web: automated.** `pane-spike.mjs` drives Paseo's web app in headless Firefox over WebDriver BiDi, which reaches the
-  frame as a child browsing context. It covers everything above but the "+" click.
+- **Web: automated.** The now-kept `pane.mjs` drives Paseo's web app in headless Firefox over WebDriver BiDi, which
+  reaches the frame as a child browsing context. Its original checks covered everything above but the "+" click.
 - **Paseo's own browser tools** (`browser_*` over MCP, a tab in the desktop app): not usable for the pane. They were
   probed with a page holding a `sandbox="allow-scripts"` srcdoc frame:
   - the snapshot shows the frame as a bare `iframe` node with no refs inside;

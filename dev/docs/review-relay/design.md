@@ -1,6 +1,6 @@
 # Review Relay: design
 
-How the plugin works as of 0.3.0. The reasons for each choice are in the [decision records](README.md#decision-records),
+How the plugin works as of 0.5.0. The reasons for each choice are in the [decision records](README.md#decision-records),
 and the facts about Paseo and Review Relay it rests on, cited as F1 to F9, are in [facts.md](facts.md).
 
 ## Goal
@@ -208,13 +208,14 @@ root as the core does (`%q`) and name the CLI commands and the `review_relay_*` 
 Relay state ([ADR 0017](adr/0017-agent-tools-for-connected-agents-only.md)). All act on the review the calling agent is
 connected to and go through the watcher.
 
-| Tool | Request | Notes |
-|---|---|---|
-| `review_relay_list_comments {path?, unresolved = true}` | `GET /v1/comments` | Threads as text (id, path:line, author, body) and `structuredContent` |
-| `review_relay_reply {commentId, body, path?, line?, endLine?}` | `POST /v1/comments/{id}/replies` | Moves the thread, as the CLI does; without a location the thread's own is used. `source:"agent"` and author `Agent` are forced |
-| `review_relay_add_comment {path, line, endLine?, body}` | `POST /v1/comments` | Zero-based lines |
-| `review_relay_resolve {commentId, resolved = true}` | `PUT /v1/comments/{id}/resolved` | Only when the user asks, says the description |
-| `review_relay_edit_comment {commentId, body}` | `PATCH /v1/comments/{id}` | Only the agent's own comments |
+- `review_relay_list_comments {path?, unresolved = true}`, through `GET /v1/comments`: threads as text (id, path:line,
+  author, body) and `structuredContent`.
+- `review_relay_reply {commentId, body, path?, line?, endLine?}`, through `POST /v1/comments/{id}/replies`: moves the
+  thread, as the CLI does; without a location the thread's own is used. `source:"agent"` and author `Agent` are forced.
+- `review_relay_add_comment {path, line, endLine?, body}`, through `POST /v1/comments`: zero-based lines.
+- `review_relay_resolve {commentId, resolved = true}`, through `PUT /v1/comments/{id}/resolved`: only when the user
+  asks, says the description.
+- `review_relay_edit_comment {commentId, body}`, through `PATCH /v1/comments/{id}`: only the agent's own comments.
 
 Every call first awaits the restore. A caller that isn't the root's connected agent, or a subagent, gets `isError` and
 "Not connected to Review Relay; ask the user to run /review-relay". A call's requests all go to the root the agent was
@@ -234,9 +235,27 @@ connected to when the call began. `commentId` must be a UUID. Writes are not ret
   mode "Submit review (N)"; in Immediate mode "Send" when something is unsent or held, "Retry" when the last send failed
   or the review is offline; "Disconnect". It stays open on a failed Disconnect, shows the error, and disables its
   buttons while one runs.
-- **Viewer:** `/review-relay view` starts a `review-relay --no-window` viewer, which the server keeps per root and view
-  until the plugin stops, and a screen hands its URL to `navigation.openBrowser` (desktop app only). The planned pane is
-  in [roadmap.md](roadmap.md#050-viewer-pane).
+- **Viewer pane:** `/review-relay view [files]`, "+" and Ctrl+T open the `review` workspace panel. Params default to
+  `branch`, so parameterless launchers accept it; `files` shows every file. `server/pane.ts` resolves the workspace's
+  review root, starts or reuses one `review-relay --no-window` process per root and kind, fetches `/` and the four known
+  assets, and inlines them with a shim before `app.js`. An unknown or missing asset fails the whole page: no partial
+  render. The page runs in `HtmlFrame`, with `/v1` methods and paths allowlisted and comment writes forced to
+  `source:"human"`. Large responses are sharded below the frame's 4 MB message limit; SSE `state` and `navigate` events
+  cross the subscription.
+- **Viewer lifetime and recovery** ([ADR 0027](adr/0027-lease-pane-viewers-and-recover-the-frame.md)): each panel has a
+  lease renewed every 30 seconds, released on unmount and expired after 90 seconds without renewal. Requests and
+  events never start a replacement. A request or renewal that finds the viewer gone reloads the page once per failure
+  burst; a successful request rearms recovery. The process stops when no pane lease or browser hold remains. `page`
+  therefore acquires the lease even on an HTML cache hit.
+- **Viewer chrome:** the page response and `agent` events carry the root's connected agent id and current title. The
+  chip opens that tab with `navigation.openAgent` when the host offers it, or asks the user to run `/review-relay` in
+  an agent. Paseo's colours are sent with the hello handshake and theme changes. Because `PluginTheme` has no mode
+  field, light/dark is inferred from `surface0`; the shim sets `Hello.theme`, `color-scheme`, `data-paseo-theme`, seven
+  `--paseo-*` variables and base body colours. It does not replace all of the viewer's CSS.
+- **Viewer fallback:** `review.viewer` accepts `{agentId, kind}` or `{workspaceId, kind}` and returns a browser-held
+  URL. Apps without `HtmlFrame` still get the guard and desktop browser button, as do explicit Retry actions on errors.
+  Browser tabs cannot renew, so their viewers stay until plugin shutdown. Phones have no browser fallback and are
+  untested.
 - **Settings screen:** `binaryPath`; "Binary lookup", which answers with the binary the plugin uses and whether a
   download is needed, and lists behind "Show" the places the lookup tries and what each holds (text in
   `client/lookup-labels.ts`); and the download button.
@@ -252,7 +271,12 @@ In `shared/contracts.ts`:
 - `review.pinned-release` and `review.install({ agentId? })`.
 - `review.binary.locations` returns `{ locations, used, error? }`: each place the lookup tries, with its `state`,
   `where`, and the `path` and `version` of what is there.
-- `review.viewer({ agentId, kind })` returns the viewer's URL.
+- `review.viewer({ agentId | workspaceId, kind })` returns a browser-held viewer URL.
+- `review.viewer.page({ workspaceId, kind, leaseId })` returns `{ok, html?, agent?, error?}` and acquires the lease.
+- `review.viewer.lease({ workspaceId, kind, leaseId, action: "renew" | "release" })` returns `running:false` when a
+  renewal finds no live process.
+- `review.viewer.request({ workspaceId, kind, method, path, body? })` forwards one allowlisted request without starting
+  a viewer; `review.viewer.events` relays viewer events and connected-agent changes.
 - `review.status({ agentId })` returns `{ connected, root?, waiting, unsent, overallUnsent, online, binary?, version?,
   tmpdir, mode, held?, failed?, error? }`.
 
@@ -264,7 +288,7 @@ The settings document (version 1) holds only `binaryPath`.
 plugins/review-relay/
   paseo-plugin.json, package.json, tsconfig.json, README.md, OVERVIEW.md, CHANGELOG.md, NOTICE
   index.server.ts        wiring: settings, RPCs, delayed hooks, tools
-  index.client.tsx       slash command, pill, timeline renderer, viewer screen, settings screen
+  index.client.tsx       slash command, pill, timeline renderer, viewer pane and fallback screens
   server/binary.ts       lookup and version
   server/download.ts     the pinned download and install
   server/pin.ts          the pinned version and hashes
@@ -274,7 +298,8 @@ plugins/review-relay/
   server/connections.ts  per-root chains, connect, disconnect, restore, sending, metadata
   server/messages.ts     message texts
   server/tools.ts        the agent tools
-  server/viewer.ts       the --no-window viewer processes
+  server/viewer.ts       the --no-window viewer processes and their leases
+  server/pane.ts         viewer page inlining, request allowlist, SSE and agent events
   server/paseo-ports.ts  the plugin's access to Paseo
   server/types.ts        shared server types
   shared/contracts.ts    RPCs, settings schema, timeline row schema
@@ -285,6 +310,8 @@ plugins/review-relay/
 
 ## Known limits
 
+- **Phone pane untested.** Its WebView rendering, focus, keyboard, scrolling and recovery need the post-release device
+  check. Phones also lack the desktop browser-tab fallback.
 - **Review mode holds only the message.** Review Relay has no drafts, so an agent that lists comments sees them before
   the submit. A smaller fix, not built: in Review mode, `review_relay_list_comments` could leave out the threads not yet
   submitted.
