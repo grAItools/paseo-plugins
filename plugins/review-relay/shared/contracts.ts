@@ -132,10 +132,22 @@ export const installRpc = defineRpc({
   }),
 });
 
-/** Starts (or reuses) the review's web viewer and returns its URL, to open in a Paseo browser tab. */
+/**
+ * Starts (or reuses) the review's web viewer and returns its URL for a Paseo browser tab. The
+ * browser cannot renew a lease, so this viewer stays held until the plugin stops. Existing callers
+ * identify the review by agent; a workspace panel's browser fallback uses workspaceId instead.
+ */
 export const viewerRpc = defineRpc({
   name: "review.viewer",
-  input: AgentInput.extend({ kind: z.enum(["branch", "files"]) }),
+  input: z
+    .object({
+      agentId: z.string().min(1).optional(),
+      workspaceId: z.string().min(1).optional(),
+      kind: z.enum(["branch", "files"]),
+    })
+    .refine((input) => input.agentId !== undefined || input.workspaceId !== undefined, {
+      message: "agentId or workspaceId is required",
+    }),
   output: z.object({ ok: z.boolean(), url: z.string().optional(), error: z.string().optional() }),
 });
 
@@ -145,6 +157,10 @@ export type ViewerKind = z.infer<typeof ViewerKind>;
 
 const ViewerTarget = z.object({ workspaceId: z.string().min(1), kind: ViewerKind });
 
+/** The agent currently connected to the review root, or null when nobody is connected. */
+export const ViewerAgent = z.object({ id: z.string().min(1), title: z.string().min(1) });
+export type ViewerAgent = z.infer<typeof ViewerAgent>;
+
 /**
  * The viewer's page as one HTML string, for a pane's `HtmlFrame` (ADR 0019). The server starts or
  * reuses the viewer for the workspace's review root, fetches `/` and the four files it names, and
@@ -152,11 +168,29 @@ const ViewerTarget = z.object({ workspaceId: z.string().min(1), kind: ViewerKind
  */
 export const viewerPageRpc = defineRpc({
   name: "review.viewer.page",
-  input: ViewerTarget,
+  /** A page call acquires a new 90-second lease or recovers an expired one. */
+  input: ViewerTarget.extend({ leaseId: z.string().min(1).max(200) }),
   output: z.object({
     ok: z.boolean(),
     /** The whole page, about 220 KB. */
     html: z.string().optional(),
+    /** The root's connected agent when the page was built. */
+    agent: ViewerAgent.nullable().optional(),
+    error: z.string().optional(),
+  }),
+});
+
+/** Renews a pane lease every 30 seconds, or releases it when the pane unmounts. */
+export const viewerLeaseRpc = defineRpc({
+  name: "review.viewer.lease",
+  input: ViewerTarget.extend({
+    leaseId: z.string().min(1).max(200),
+    action: z.enum(["renew", "release"]),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    /** False after renewal when the viewer went away; the panel reacquires it through page. */
+    running: z.boolean().optional(),
     error: z.string().optional(),
   }),
 });
@@ -179,10 +213,10 @@ export const viewerRequestRpc = defineRpc({
   }),
 });
 
-/** One viewer event relayed to the pane: `state` (something changed) or `navigate` (jump to a line). */
+/** One viewer event, or the connected agent after it changes. */
 export const ViewerEvent = z.object({
-  name: z.enum(["open", "state", "navigate"]),
-  /** `navigate` carries `{path, line, endLine, commentId?}`; the others carry nothing. */
+  name: z.enum(["open", "state", "navigate", "agent"]),
+  /** `navigate` carries its location; `agent` carries ViewerAgent or null; the others carry nothing. */
   data: z.unknown().optional(),
 });
 export type ViewerEvent = z.infer<typeof ViewerEvent>;

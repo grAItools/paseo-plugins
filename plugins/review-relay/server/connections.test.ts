@@ -1471,6 +1471,26 @@ test("reviewFor waits for a restore that is still running", async (t) => {
 });
 
 // ---------------------------------------------------------------------------------------------
+// viewer connection events
+
+test("the viewer agent lookup and changes follow connect and disconnect", async (t) => {
+  const h = new Harness();
+  const c = h.make();
+  t.after(() => cleanup(h));
+  const changed: string[] = [];
+  const unsubscribe = c.onConnectionChange((root) => changed.push(root));
+  t.after(unsubscribe);
+  assert.equal(await c.connectedAgent(ROOT), null);
+
+  assert.equal((await c.connect("a")).ok, true);
+  assert.deepEqual(await c.connectedAgent(ROOT), { id: "a", title: "a" });
+  assert.deepEqual(changed, [ROOT]);
+  assert.equal((await c.disconnect("a")).ok, true);
+  assert.equal(await c.connectedAgent(ROOT), null);
+  assert.deepEqual(changed, [ROOT, ROOT]);
+});
+
+// ---------------------------------------------------------------------------------------------
 // reload on connect
 
 test("connect reloads an idle agent after storing the state and before the start message", async (t) => {

@@ -163,6 +163,8 @@ class FakeViewerChild extends EventEmitter implements ViewerChild {
 /** A Viewers whose spawn fakes the process, and a fetch that serves a small viewer. */
 function paneHarness() {
   const spawned: FakeViewerChild[] = [];
+  const connectionListeners = new Set<(root: string) => void>();
+  let agent: { id: string; title: string } | null = { id: "agent-a", title: "Review agent" };
   const viewers = new Viewers({
     spawn: (_command, _args, _options) => {
       const child = new FakeViewerChild();
@@ -186,6 +188,11 @@ function paneHarness() {
       throw new Error(`unknown workspace ${workspaceId}`);
     },
     resolveBinary: async () => "/bin/review-relay",
+    connectedAgent: async () => agent,
+    onConnectionChange: (listener) => {
+      connectionListeners.add(listener);
+      return () => connectionListeners.delete(listener);
+    },
   });
   const printed = new Set<FakeViewerChild>();
   /** Waits for the newest unstarted viewer and prints its URL, as the binary's first stdout line. */
@@ -201,37 +208,96 @@ function paneHarness() {
     }
     throw new Error("no viewer to start");
   };
-  return { pane, viewers, spawned, fetched, startViewer };
+  const changeAgent = (next: { id: string; title: string } | null) => {
+    agent = next;
+    for (const listener of connectionListeners) listener("/repo");
+  };
+  return { pane, viewers, spawned, fetched, startViewer, changeAgent };
 }
 
 test("the first page is built once and served twice from the cache", async () => {
   const harness = paneHarness();
-  const first = harness.pane.page("ws", "branch");
+  const first = harness.pane.page("ws", "branch", "lease-a");
   await harness.startViewer();
-  const html = await first;
+  const { html, agent } = await first;
   assert.ok(html.includes("data:image/svg+xml;base64,PHN2Zy8+"), "the icon is inlined as a data URL");
+  assert.deepEqual(agent, { id: "agent-a", title: "Review agent" });
   // The first page request fetched / and the four assets exactly once.
   assert.equal(harness.fetched.filter((path) => path === "/").length, 1);
 
-  const second = await harness.pane.page("ws", "branch");
-  assert.equal(second, html, "the cached page is the same string");
+  const second = await harness.pane.page("ws", "branch", "lease-a");
+  assert.equal(second.html, html, "the cached page is the same string");
   assert.equal(harness.fetched.filter((path) => path === "/").length, 1, "no refetch on the second call");
   await harness.viewers.stop();
 });
 
 test("a viewer restart drops the cached page; the next call rebuilds it", async () => {
   const harness = paneHarness();
-  const first = harness.pane.page("ws", "branch");
+  const first = harness.pane.page("ws", "branch", "lease-a");
   await harness.startViewer();
   await first;
   // The viewer process exits and the next page call restarts it.
   harness.spawned[0]!.emit("exit", 0);
-  const rebuilt = harness.pane.page("ws", "branch");
+  const rebuilt = harness.pane.page("ws", "branch", "lease-a");
   await harness.startViewer();
-  const html = await rebuilt;
+  const { html } = await rebuilt;
   assert.ok(html.includes("data:image/svg+xml;base64,"), "the rebuilt page inlines the icon again");
   assert.equal(harness.fetched.filter((path) => path === "/").length, 2, "the restart refetched the page");
   await harness.viewers.stop();
+});
+
+test("requests do not revive a stopped viewer; page recovery acquires a new process", async () => {
+  const harness = paneHarness();
+  const first = harness.pane.page("ws", "branch", "lease-a");
+  await harness.startViewer();
+  await first;
+  harness.spawned[0]!.emit("exit", 0);
+
+  assert.equal(await harness.pane.lease("ws", "branch", "lease-a", "renew").then((answer) => answer.running), false);
+  await assert.rejects(
+    harness.pane.request("ws", "branch", "GET", "/v1/comments", undefined),
+    /viewer is not running/,
+  );
+  assert.equal(harness.spawned.length, 1, "neither renewal nor a request started a process");
+
+  const recovered = harness.pane.page("ws", "branch", "lease-a");
+  await harness.startViewer();
+  await recovered;
+  assert.equal(harness.spawned.length, 2);
+  await harness.pane.lease("ws", "branch", "lease-a", "release");
+  await harness.viewers.stop();
+});
+
+test("the event subscription publishes the agent initially and on connection changes", async (t) => {
+  const harness = paneHarness();
+  const controller = new AbortController();
+  const seen: { name: string; data?: unknown }[] = [];
+  const cleanup = await harness.pane.events(
+    { workspaceId: "ws", kind: "branch" },
+    {
+      signal: controller.signal,
+      push: async (event) => {
+        seen.push(event);
+      },
+    },
+  );
+  t.after(async () => {
+    cleanup();
+    await harness.viewers.stop();
+  });
+  const waitForEvents = async (count: number) => {
+    for (let turn = 0; turn < 20 && seen.length < count; turn += 1) await settle();
+    assert.equal(seen.length, count, "the agent event arrived");
+  };
+  await waitForEvents(1);
+  assert.deepEqual(seen, [{ name: "agent", data: { id: "agent-a", title: "Review agent" } }]);
+
+  harness.changeAgent({ id: "agent-b", title: "Another agent" });
+  await waitForEvents(2);
+  assert.deepEqual(seen.at(-1), { name: "agent", data: { id: "agent-b", title: "Another agent" } });
+  harness.changeAgent(null);
+  await waitForEvents(3);
+  assert.deepEqual(seen.at(-1), { name: "agent", data: null });
 });
 
 // ---- The shim, run in a fake frame -------------------------------------------------------------
@@ -239,6 +305,14 @@ test("a viewer restart drops the cached page; the next call rebuilds it", async 
 /** What the shim needs of `window`; the fake frame posts host messages through `post`. */
 interface FakeWindow {
   __reviewRelayPane: boolean | undefined;
+  Hello?: { theme?: unknown };
+  document?: {
+    documentElement: {
+      dataset: Record<string, string>;
+      style: { colorScheme: string; setProperty(name: string, value: string): void; values?: Record<string, string> };
+    };
+    body: { style: { background: string; color: string } };
+  };
   parent: { posted: unknown[]; postMessage(message: unknown): void };
   addEventListener(name: string, listener: (event: { data: unknown }) => void): void;
   listeners: Record<string, Array<(event: { data: unknown }) => void>>;
@@ -303,6 +377,45 @@ test("the shim sends hello, and a ready answer resolves the EventSource's open",
   await settle();
   looseDeepEqual(seen, ["open"]);
   assert.equal(source.readyState, 1);
+});
+
+test("the shim applies the host theme and exposes it as Hello.theme", async () => {
+  const window = fakeWindow();
+  const variables: Record<string, string> = {};
+  window.document = {
+    documentElement: {
+      dataset: {},
+      style: {
+        colorScheme: "light",
+        values: variables,
+        setProperty(name, value) {
+          variables[name] = value;
+        },
+      },
+    },
+    body: { style: { background: "", color: "" } },
+  };
+  runShim(window);
+  const theme = {
+    mode: "dark",
+    colors: {
+      surface0: "#101010",
+      surface1: "#202020",
+      surface2: "#303030",
+      border: "#404040",
+      foreground: "#eeeeee",
+      foregroundMuted: "#aaaaaa",
+      accent: "#8080ff",
+    },
+  };
+  post(window, { v: 1, type: "ready", theme });
+  looseDeepEqual(window.Hello, { theme });
+  assert.equal(window.document.documentElement.dataset.paseoTheme, "dark");
+  assert.equal(window.document.documentElement.style.colorScheme, "dark");
+  assert.equal(variables["--paseo-background"], "#101010");
+  assert.equal(variables["--paseo-accent"], "#8080ff");
+  assert.equal(window.document.body.style.background, "#101010");
+  assert.equal(window.document.body.style.color, "#eeeeee");
 });
 
 test("the shim bridges fetch to a postMessage round trip and back", async () => {

@@ -2,7 +2,7 @@
 // string with a shim, the page's `/v1` requests forwarded to the viewer process, and the viewer's
 // SSE events relayed to the pane's subscription. Pure helpers are unit-tested in pane.test.ts.
 import type { SubscriptionInput, SubscriptionEvent } from "@getpaseo/plugin";
-import type { viewerEventsSubscription } from "../shared/contracts.ts";
+import type { ViewerAgent, viewerEventsSubscription } from "../shared/contracts.ts";
 import { type ViewKind, Viewers } from "./viewer.ts";
 
 /** A `fetch` the pane uses to reach the viewer: Node's, in production. Never sends an `Origin` header. */
@@ -15,7 +15,11 @@ export interface PaneDeps {
   resolveRoot(workspaceId: string): Promise<string>;
   /** The binary to start a viewer with; null when none is found. */
   resolveBinary(): Promise<string | null>;
-  /** Where the SSE reader writes what happened, for the plugin log. */
+  /** The root's connected agent, with a current title from Paseo. */
+  connectedAgent(root: string): Promise<ViewerAgent | null>;
+  /** Connection changes for the agent chip; the listener receives the changed root. */
+  onConnectionChange(listener: (root: string) => void): () => void;
+  /** Where the SSE reader writes real warnings, for the plugin log. */
   log?(line: string): void;
   /** Timers, for tests. */
   setTimeout?: (fn: () => void, ms: number) => { unref?(): void };
@@ -164,24 +168,33 @@ export class ViewerPane {
   }
 
   /**
-   * The inlined page for the workspace's review root and kind, starting the viewer when none runs.
-   * The page is cached per viewer process: `Viewers.open` drops the entry when it restarts one.
+   * The inlined page and connected agent for the workspace's review root and kind. Every call
+   * acquires or renews this pane's lease, even when HTML comes from the process cache. Recovery
+   * uses the same call: a stopped process gets a new cache entry and a newly loaded frame.
    */
-  async page(workspaceId: string, kind: ViewKind): Promise<string> {
+  async page(
+    workspaceId: string,
+    kind: ViewKind,
+    leaseId: string,
+  ): Promise<{ html: string; agent: ViewerAgent | null }> {
     const root = await this.deps.resolveRoot(workspaceId);
-    const key = `${kind}\0${root}`;
-    const cached = this.pages.get(key);
-    if (cached) return cached;
-    const built = this.buildPage(root, kind);
-    built.catch(() => this.pages.delete(key)); // a failure is not cached; the next call retries
-    this.pages.set(key, built);
-    return built;
-  }
-
-  private async buildPage(root: string, kind: ViewKind): Promise<string> {
     const binaryPath = await this.deps.resolveBinary();
     if (!binaryPath) throw new Error("no review-relay binary found");
-    const url = await this.viewers.open(root, binaryPath, kind);
+    const url = await this.viewers.acquire(root, binaryPath, kind, leaseId);
+    const key = `${kind}\0${root}`;
+    let built = this.pages.get(key);
+    if (!built) {
+      built = this.buildPage(url);
+      built.catch(() => {
+        if (this.pages.get(key) === built) this.pages.delete(key);
+      });
+      this.pages.set(key, built);
+    }
+    const [html, agent] = await Promise.all([built, this.currentAgent(root)]);
+    return { html, agent };
+  }
+
+  private async buildPage(url: string): Promise<string> {
     const base = url.endsWith("/") ? url : `${url}/`;
     const index = await this.fetchText(base, "/");
     const bodies = await Promise.all(PAGE_ASSETS.map((asset) => this.fetchText(base, `/${asset}`)));
@@ -190,6 +203,29 @@ export class ViewerPane {
       PAGE_ASSETS.map((path, i) => ({ path, body: bodies[i]! })),
       SHIM,
     );
+  }
+
+  private async currentAgent(root: string): Promise<ViewerAgent | null> {
+    try {
+      return await this.deps.connectedAgent(root);
+    } catch (error) {
+      // Agent metadata is decoration, not a reason to lose an otherwise usable review.
+      this.deps.log?.(`pane agent lookup failed: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }
+
+  /** Renews without starting a viewer, or releases the lease on unmount. */
+  async lease(
+    workspaceId: string,
+    kind: ViewKind,
+    leaseId: string,
+    action: "renew" | "release",
+  ): Promise<{ ok: true; running?: boolean }> {
+    const root = await this.deps.resolveRoot(workspaceId);
+    if (action === "renew") return { ok: true, running: this.viewers.renew(root, kind, leaseId) };
+    await this.viewers.release(root, kind, leaseId);
+    return { ok: true };
   }
 
   private async fetchText(base: string, path: string): Promise<string> {
@@ -205,11 +241,9 @@ export class ViewerPane {
    */
   async request(workspaceId: string, kind: ViewKind, method: string, path: string, body: unknown): Promise<{ status: number; body: unknown }> {
     const root = await this.deps.resolveRoot(workspaceId);
-    const binaryPath = await this.deps.resolveBinary();
-    if (!binaryPath) throw new Error("no review-relay binary found");
-    const url = await this.viewers.open(root, binaryPath, kind);
+    const url = this.viewers.peek(root, kind);
+    if (!url) throw new Error("the viewer is not running; reload its page");
     if (!allowedRequest(method, path)) throw new Error(`the viewer pane refuses ${method} ${path}`);
-    this.deps.log?.(`pane request: ${method} ${path}`);
     const response = await this.fetcher(`${url.replace(/\/$/, "")}${path}`, {
       method,
       ...(body === undefined
@@ -229,8 +263,60 @@ export class ViewerPane {
     input: SubscriptionInput<typeof viewerEventsSubscription>,
     context: { push(event: SubscriptionEvent<typeof viewerEventsSubscription>): Promise<void>; signal: AbortSignal },
   ): Promise<() => void> {
-    void this.followEvents(input, context);
-    return () => undefined;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (context.signal.aborted) abort();
+    else context.signal.addEventListener("abort", abort, { once: true });
+    const forwarded = { push: context.push, signal: controller.signal };
+    void this.followEvents(input, forwarded);
+    let disposed = false;
+    let stopAgent: (() => void) | undefined;
+    void this.followAgent(input, forwarded, (stop) => {
+      if (disposed) stop();
+      else stopAgent = stop;
+    });
+    return () => {
+      disposed = true;
+      controller.abort();
+      context.signal.removeEventListener("abort", abort);
+      stopAgent?.();
+    };
+  }
+
+  /** Publishes the connected agent at subscription start and whenever its root connection changes. */
+  private async followAgent(
+    input: SubscriptionInput<typeof viewerEventsSubscription>,
+    context: { push(event: SubscriptionEvent<typeof viewerEventsSubscription>): Promise<void>; signal: AbortSignal },
+    onCleanup: (cleanup: () => void) => void,
+  ): Promise<void> {
+    if (context.signal.aborted) return;
+    let root: string;
+    try {
+      root = await this.deps.resolveRoot(input.workspaceId);
+    } catch {
+      return;
+    }
+    if (context.signal.aborted) return;
+    let active = true;
+    let publishing = Promise.resolve();
+    const publish = () => {
+      publishing = publishing.then(async () => {
+        if (!active || context.signal.aborted) return;
+        const agent = await this.currentAgent(root);
+        if (active && !context.signal.aborted) await context.push({ name: "agent", data: agent });
+      });
+    };
+    const unsubscribe = this.deps.onConnectionChange((changedRoot) => {
+      if (changedRoot === root) publish();
+    });
+    const stop = () => {
+      active = false;
+      unsubscribe();
+    };
+    onCleanup(stop);
+    context.signal.addEventListener("abort", stop, { once: true });
+    publish();
+    await publishing;
   }
 
   private async followEvents(
@@ -346,8 +432,8 @@ async function parseBody(response: Response): Promise<unknown> {
  *
  * page -> host: `hello` once the listener is up (the handshake the HtmlFrame doc comment asks
  *   for); `request {id, method, path, body}`; `clipboard {text}`.
- * host -> page: `ready` (the host saw `hello`); `response {id, status, body}` or
- *   `error {id, message}`; `event {name, data}`. Any of these may arrive sharded as
+ * host -> page: `ready` with the current `theme`; `theme` when Paseo's colours change;
+ *   `response {id, status, body}` or `error {id, message}`; `event {name, data}`. Any of these may arrive sharded as
  *   `{shard: {id, count}, index, piece}` with JSON-text pieces, reassembled by concatenation.
  */
 export const SHIM = String.raw`
@@ -381,9 +467,38 @@ export const SHIM = String.raw`
       const settle = pending.get(message.id);
       if (settle) { pending.delete(message.id); settle(message); }
     } else if (message.type === "ready") {
+      applyTheme(message.theme);
       hostReady.resolve();
+    } else if (message.type === "theme") {
+      applyTheme(message.theme);
     } else if (message.type === "event") {
       for (const listener of [...hostListeners]) listener(message);
+    }
+  }
+
+  // Review Relay's embedded viewer has no DevHub Hello.theme hook. Keep that global for a page
+  // that grows one, set color-scheme, and override only the base colours and Paseo variables.
+  function applyTheme(theme) {
+    if (!theme || !theme.colors) return;
+    window.Hello = Object.assign({}, window.Hello, { theme });
+    const doc = window.document;
+    if (!doc) return;
+    const root = doc.documentElement;
+    root.dataset.paseoTheme = theme.mode;
+    root.style.colorScheme = theme.mode;
+    const values = {
+      "--paseo-background": theme.colors.surface0,
+      "--paseo-surface": theme.colors.surface1,
+      "--paseo-raised": theme.colors.surface2,
+      "--paseo-border": theme.colors.border,
+      "--paseo-foreground": theme.colors.foreground,
+      "--paseo-muted": theme.colors.foregroundMuted,
+      "--paseo-accent": theme.colors.accent,
+    };
+    for (const [name, value] of Object.entries(values)) root.style.setProperty(name, value);
+    if (doc.body) {
+      doc.body.style.background = theme.colors.surface0;
+      doc.body.style.color = theme.colors.foreground;
     }
   }
 
