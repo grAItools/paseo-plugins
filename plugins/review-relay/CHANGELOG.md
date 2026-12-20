@@ -10,18 +10,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The Review Relay viewer opens in a workspace pane from **+**, Ctrl+T or `/review-relay view [files]`, with Paseo theme
   colours and a connected-agent chip that opens the agent's tab.
-- Viewer processes have renewable pane leases, and the pane reloads after a failed request or expired viewer.
+- A viewer a pane started stops when no pane holds it any more (a browser tab still keeps its viewer until the plugin
+  stops), and the pane reloads itself once after a failed request or an expired viewer.
 - Startup, repository, asset-layout and RPC errors explain what failed and how to retry; desktop includes a browser-tab
   fallback, including for apps without `HtmlFrame`.
 - `e2e/pane.mjs` checks real rendering and input, large responses, agent delivery, the agent chip and process-kill
   recovery. Phone rendering, input and error recovery remain untested.
-
-### Fixed
-
-- Viewer processes stop when no pane lease or browser-tab hold remains; ordinary bridge requests no longer keep them
-  alive indefinitely.
-- Initial frames wait for `HtmlFrame.onLoad` before sending ready and queued API responses, preventing a native
-  outbox reset from losing the first replies. Recovery re-applies Paseo's theme in the new frame too.
 
 ## [0.4.0] - 2026-12-19
 

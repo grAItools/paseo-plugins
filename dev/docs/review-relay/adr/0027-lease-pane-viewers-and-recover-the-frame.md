@@ -7,7 +7,7 @@
 
 The first pane implementation kept every viewer until the plugin stopped. That is necessary for a browser tab, which
 has no resident plugin component, but not for a workspace pane. A sleeping phone could also leave its frame behind
-while the pane and its viewer's lease expired. The recovery must not turn the viewer's polling into a crane of
+while the pane and its viewer's lease expired. The recovery must not turn the viewer's polling into a flood of
 concurrent page loads.
 
 The SDK's `PluginTheme` exposes colours but no light/dark appearance. Review Relay's embedded viewer has no documented
@@ -33,8 +33,9 @@ The SDK's `PluginTheme` exposes colours but no light/dark appearance. Review Rel
   properties, and the body's base background and foreground. It does not fork or comprehensively replace the viewer's
   own styles.
 - The frame handshake waits for handle attachment, the page's hello and `HtmlFrame.onLoad`, then yields one macrotask
-  before sending ready and flushing queued responses. Each page generation gets one handshake, so its first API replies
-  cannot be lost while the host is replacing its outbox. `client/viewer-handshake.ts` covers both arrival orders.
+  before sending ready and flushing queued responses, so the first API replies cannot be lost while `HtmlFrame` resets
+  its outbox. A later hello in the same generation, from a document the frame reloaded, gets ready again.
+  `client/viewer-handshake.ts` covers these orders.
 
 ## Consequences
 
