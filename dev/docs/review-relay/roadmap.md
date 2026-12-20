@@ -28,8 +28,7 @@ the headless half of its spike in [facts.md](facts.md#pane-spike). It follows th
 - **The panel: `client/viewer-panel.tsx`.**
   - It is registered with `addWorkspacePanel({ id: "review", params: z.object({ kind:
     z.enum(["branch","files"]).default("branch") }) })`.
-  - Its params accept `{}`, so it should appear in the "+" launcher. This is inferred: the reference says panels whose
-    params reject `{}` are left out of parameterless launchers.
+  - Its params accept `{}`, so it appears in the tab menu (checked on 0.22.1 web, [facts](facts.md#pane-spike)).
   - It renders `<HtmlFrame fill html={page} onMessage={…} ref={frame} />`.
   - Requests go to a new RPC, `review.viewer.request {workspaceId, kind, method, path, body}`. Events come from a
     subscription, `review.viewer.events {workspaceId, kind}`, one per pane, since each kind has its own viewer process.
@@ -74,21 +73,21 @@ From [ADR 0020](adr/0020-keep-threads-answered-in-place.md); neither adds state 
   - The docs give no version for it ("not yet assigned").
   - A plain `import { HtmlFrame }` could break the whole client entry on an app without it, if the host links plugin
     imports as ESM. Instead the panel reads it from a namespace import, `import * as ui from
-    "@getpaseo/plugin/client/ui"`, then `typeof ui.HtmlFrame === "function"`. A missing property is `undefined`, not a
-    link error. When it is missing, the panel offers today's `openBrowser`. Spike 3 checks this on the oldest app at
+    "@getpaseo/plugin/client/ui"`, then `ui.HtmlFrame == null` (it is a `forwardRef` object, not a function). A
+    missing property is `undefined`, not a link error. When it is missing, the panel offers today's `openBrowser`. Spike 3 checks this on the oldest app at
     hand.
 - **The page depends on the viewer's HTML layout.** The plugin inlines the files the page names, so a renamed asset in a
   later Review Relay breaks inlining. Fail loudly and fall back to the browser tab.
 
 ### Spikes and checks still to do
 
-- **Pane spike, rendering half.** This needs the real app. First check whether the app can add the test daemon as a
-  host. If it can't, ask the user before installing anything on the live daemon: a separate plugin ID with no hooks,
-  with the released plugin left alone. The phone check needs the user.
+- **Pane spike, rendering half.** Web done on 0.22.1 ([facts](facts.md#pane-spike)). Left: the phone check and a real
+  click on "+", both by the user, and the lease and lifetime work the spike skipped.
+- **Use plain `useRpc` calls in the panel.** React Query stayed pending in a workspace panel; find out why before 0.5.0
+  relies on it anywhere.
 - Spike 3 also checks the namespace import of `HtmlFrame` on the oldest app at hand.
-- End-to-end checks: the pane's request RPC and event subscription, and that a 2.1 MB `/v1/view` answer passes through
-  the plugin RPC as well as the frame.
-- A comment written in the pane is `source:"human"`, and reaches the agent like one from VS Code.
+- End-to-end checks: a 2.1 MB `/v1/view` answer through the plugin RPC and the frame (the spike checked 0.99 MB), and
+  that a comment written in the pane reaches the agent like one from VS Code (the spike checked `source:"human"`).
 
 ## Deferred from 0.2.0
 

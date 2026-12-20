@@ -249,7 +249,33 @@ repository, reached from Node.
 - **Size.** `/v1/view` of a new 20,000-line file is 2.1 MB, about half of `HtmlFrame`'s 4 MB per message. The bridge
   splits larger answers into chunks.
 
-**Rendering half.** Not done: it needs the real app ([roadmap](roadmap.md#050-viewer-pane)).
+**Rendering half, web**, 2026-12-20 (`plugins/review-relay/e2e/pane-spike.mjs` on the `spike/viewer-pane` branch).
+Paseo 0.22.1's web app on a throwaway daemon, in headless Firefox over WebDriver BiDi. All 12 checks pass with real
+input.
+- **`HtmlFrame`** is a `forwardRef` component, an object, so `typeof ui.HtmlFrame === "function"` is false. The panel
+  checks `ui.HtmlFrame == null` instead.
+- **The frame.** It is one iframe with `sandbox="allow-scripts"` and a `srcdoc` of 237 KB (the page plus the host's own
+  preamble), 1080×828 px in a 1400×900 window. The parent cannot read its `contentDocument` (null); BiDi lists it as a
+  child browsing context with URL `about:srcdoc`.
+- **React Query in a panel.** A `useQuery` for the page stayed pending forever, though the RPC answered in under 300 ms
+  when called directly. The panel calls `useRpc`'s function in an effect instead: the page arrives in about 90 ms.
+- **The tab menu** (Ctrl+T, `paseo/workspace.tab.menu.open`) lists "Review", and opens the panel with `{}` params. The
+  harness's click on the "+" button opened no menu in headless Firefox; whether a real click does is for the manual
+  check.
+- **Rendering.** The file list, the highlighted diff and the comments sidebar render.
+- **Input.** Real keys (`}` to the next file, Ctrl+E for the finder, typing in it, Enter), a real wheel scroll
+  (`scrollTop` 0 to 600) and a real click on a line number all reach the viewer inside the frame. In headless Firefox,
+  `document.hasFocus()` is false in every document, and a click on an inert element in the frame does not route later
+  keys into it; focusing the iframe element from the page does. A user's click is expected to behave like a browser's,
+  which the manual check confirms.
+- **Writes.** A comment written in the pane arrives as `source: "human"` and shows in the pane's thread list.
+- **Events.** A comment added through `review-relay attach` shows in the pane without a reload.
+- **Size.** A 20,000-line `/v1/view` (0.99 MB here) passes the bridge in 75 to 177 ms, and the frame renders the file.
+- **Idle cost.** The page polls about 1.2 requests a second through the bridge (70 to 78 in 60 s), each one an RPC.
+- **Console.** No errors from the pane or the frame; one app warning, "[Plugins] Failed to load catalog … WebSocket not
+  open", at start.
+
+**Rendering half, native.** Not done: the phone check needs the user.
 
 ### Held after Stop
 
