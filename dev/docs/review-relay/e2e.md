@@ -309,7 +309,10 @@ large-file checks and intentional process kill are independent of the pill smoke
 renamed; its frame-tree dumps, lifecycle logging and one-minute idle-RPC instrumentation were removed. The per-request
 `pane request:` production log was removed with them. Real-input helpers remain in `e2e/browser.mjs`:
 
-- WebDriver BiDi child contexts reach the sandboxed `about:srcdoc` document, refreshed after every frame reload;
+- Navigation explicitly activates Firefox's top-level browsing context, since a backgrounded headless context can
+  suspend timers and the daemon connection;
+- WebDriver BiDi reaches the sandboxed document in the newest child context, following recovered frames rather than a
+  hidden older context that can linger after remounts;
 - pointer, key and wheel actions go to the top context in page coordinates, with helpers to focus the frame;
 - effect-proven fallbacks dispatch the same viewer handlers synthetically only when real input has no effect, and every
   check records which path worked;
@@ -321,10 +324,12 @@ login and Firefox as `ui.mjs`, and creates one connected Claude Haiku agent titl
 checks cover:
 
 1. connecting the agent, listing Review in the tab launcher, and opening the panel;
-2. the file list and highlighted diff, and the shim's light/dark mode, body background and accent variable;
-3. the **Connected to Viewer pane e2e agent** chip and opening that agent's tab;
+2. real viewer content, not merely an empty `#tree`: the expected file and highlighted diff, plus the shim's light/dark
+   mode, body background and accent variable;
+3. the **Connected to Viewer pane e2e agent** chip and opening that agent's tab in place. The workspace URL is allowed
+   to stay unchanged; the assertion requires the agent composer to become visible;
 4. selecting one exact test-daemon descendant whose argv contains `--no-window` and `--branch`, sending that one pid
-   SIGTERM, then requiring a fresh frame (a marker from the old document is gone) and one replacement viewer;
+   SIGTERM, then requiring a fresh themed frame (a marker from the old document is gone) and one replacement viewer;
 5. `}` file navigation, Ctrl+E, typing in the finder and a real wheel scroll;
 6. a pane comment arriving as `source:"human"`, appearing in its thread list and reaching the connected agent's
    timeline;

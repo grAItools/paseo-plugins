@@ -20,6 +20,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Viewer processes stop when no pane lease or browser-tab hold remains; ordinary bridge requests no longer keep them
   alive indefinitely.
+- Initial frames wait for `HtmlFrame.onLoad` before sending ready and queued API responses, preventing a native
+  outbox reset from losing the first replies. Recovery re-applies Paseo's theme in the new frame too.
 
 ## [0.4.0] - 2026-12-19
 

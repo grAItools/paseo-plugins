@@ -32,6 +32,9 @@ The SDK's `PluginTheme` exposes colours but no light/dark appearance. Review Rel
   luminance of `surface0`. The shim sets `Hello.theme`, `color-scheme`, `data-paseo-theme`, seven `--paseo-*` custom
   properties, and the body's base background and foreground. It does not fork or comprehensively replace the viewer's
   own styles.
+- The frame handshake waits for handle attachment, the page's hello and `HtmlFrame.onLoad`, then yields one macrotask
+  before sending ready and flushing queued responses. Each page generation gets one handshake, so its first API replies
+  cannot be lost while the host is replacing its outbox. `client/viewer-handshake.ts` covers both arrival orders.
 
 ## Consequences
 
