@@ -31,6 +31,7 @@ Settings: the binary path, and the lookup places with what each finds and which 
 you need the download.
 
 The plugin runs `review-relay attach` for each connected root on the daemon machine. Only the daemon talks to Review
-Relay. It stores which threads it has sent on the agent in Paseo and writes reviews only through a connected agent's
-tools, as that agent. One agent at a time is connected to a review; connecting another moves it. Archived agents and
+Relay. It stores which threads it has sent on the agent in Paseo. Agent writes go only through a connected agent's
+tools, as that agent; the pane writes the comments you type there as human comments. One agent at a time is connected
+to a review; connecting another moves it. Archived agents and
 workspaces are never written to. Diffs, the viewer and reviewed marks stay in Review Relay's own front ends.
