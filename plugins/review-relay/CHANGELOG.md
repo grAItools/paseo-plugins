@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
 ### Added
 
 - The Review Relay viewer opens in a workspace pane from **+**, Ctrl+T or `/review-relay view [files]`, with Paseo theme
@@ -99,7 +101,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   written to.
 - Paseo 0.21.3 or later is required.
 
-[Unreleased]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.4.0...main
+[Unreleased]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.5.0...main
+[0.5.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.4.0...review-relay-v0.5.0
 [0.4.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.3.0...review-relay-v0.4.0
 [0.3.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.2.0...review-relay-v0.3.0
 [0.2.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.1.2...review-relay-v0.2.0
