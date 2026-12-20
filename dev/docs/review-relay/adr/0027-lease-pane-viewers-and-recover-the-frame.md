@@ -1,6 +1,6 @@
 # 0027. Lease pane viewers and recover the frame once after a failure burst
 
-- Status: Built for 0.5.0
+- Status: Accepted
 - Date: 2026-12-20
 
 ## Context
@@ -34,8 +34,9 @@ The SDK's `PluginTheme` exposes colours but no light/dark appearance. Review Rel
   own styles.
 - The frame handshake waits for handle attachment, the page's hello and `HtmlFrame.onLoad`, then yields one macrotask
   before sending ready and flushing queued responses, so the first API replies cannot be lost while `HtmlFrame` resets
-  its outbox. A later hello in the same generation, from a document the frame reloaded, gets ready again.
-  `client/viewer-handshake.ts` covers these orders.
+  its outbox. A later hello in the same generation, from a document the frame reloaded, gets ready again. Each hello
+  also advances a document epoch; responses from an older epoch are dropped. Unit tests cover the gating, repeated
+  hello and epoch checks. The outbox flush and macrotask are covered by the e2e first-frame check.
 
 ## Consequences
 

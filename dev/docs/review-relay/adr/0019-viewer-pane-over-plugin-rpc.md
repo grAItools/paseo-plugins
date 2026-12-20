@@ -1,6 +1,6 @@
 # 0019. Show the viewer in a pane: the binary's own page in an `HtmlFrame`, bridged over plugin RPC
 
-- Status: Built for 0.5.0 (moved from 0.4.0)
+- Status: Accepted (moved from 0.4.0)
 - Date: 2026-12-17
 
 ## Context

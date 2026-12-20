@@ -52,7 +52,7 @@ changelog](../../../plugins/review-relay/CHANGELOG.md).
 - [0018](adr/0018-pinned-download-with-consent.md)
   **Accepted.** Download a pinned Review Relay release, only when the user asks.
 - [0019](adr/0019-viewer-pane-over-plugin-rpc.md)
-  **Built for 0.5.0.** Show the viewer in a pane: the binary's own page in an `HtmlFrame`, bridged over plugin RPC.
+  **Accepted.** Show the viewer in a pane: the binary's own page in an `HtmlFrame`, bridged over plugin RPC.
 - [0020](adr/0020-keep-threads-answered-in-place.md)
   **Accepted.** Keep threads answered in place; take only stateless ideas from DevHub.
 - [0021](adr/0021-immediate-and-review-modes.md)
@@ -68,4 +68,4 @@ changelog](../../../plugins/review-relay/CHANGELOG.md).
 - [0026](adr/0026-show-the-binary-lookup-in-the-settings.md)
   **Accepted.** Show the binary lookup in the settings.
 - [0027](adr/0027-lease-pane-viewers-and-recover-the-frame.md)
-  **Built for 0.5.0.** Lease pane viewers and recover the frame once after a failure burst.
+  **Accepted.** Lease pane viewers and recover the frame once after a failure burst.

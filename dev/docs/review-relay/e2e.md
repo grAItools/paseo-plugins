@@ -322,14 +322,15 @@ renamed; its frame-tree dumps, lifecycle logging and one-minute idle-RPC instrum
   isolation, while `pane.mjs` adds only fixture-specific helpers.
 
 Run `nice node plugins/review-relay/e2e/pane.mjs` from the repo root. It needs the same CLI, Review Relay binary, Claude
-login and Firefox as `ui.mjs`, and creates one connected Claude Haiku agent titled **Viewer pane e2e agent**. Its 17
+login and Firefox as `ui.mjs`, and creates one connected Claude Haiku agent titled **Viewer pane e2e agent**. Its 18
 checks cover:
 
 1. connecting the agent, listing Review in the tab launcher, and opening the panel;
 2. real viewer content, not merely an empty `#tree`: the expected file and highlighted diff, plus the shim's light/dark
    mode, body background and accent variable;
-3. the **Connected to Viewer pane e2e agent** chip and opening that agent's tab in place. The workspace URL is allowed
-   to stay unchanged; the assertion requires the agent composer to become visible;
+3. the **Connected to Viewer pane e2e agent** chip and opening that agent's tab in place, then reopening the pane with
+   `/review-relay view`. The workspace URL can stay unchanged; opening the agent requires a visible composer and
+   reopening requires a rendered viewer;
 4. selecting one exact test-daemon descendant whose argv contains `--no-window` and `--branch`, sending that one pid
    SIGTERM, then requiring a themed recovered document (a marker from the old document is gone) and one replacement
    viewer. A native reload can keep the same React generation. Missing or navigating BiDi contexts are transient
@@ -337,14 +338,15 @@ checks cover:
 5. `}` file navigation, Ctrl+E, typing in the finder and a real wheel scroll;
 6. a pane comment arriving as `source:"human"`, appearing in its thread list and reaching the connected agent's
    timeline;
-7. an `attach` comment appearing through the event subscription without reload;
-8. a 20,000-line `/v1/view` response through the RPC and the same file rendered in the frame.
+7. an `attach` comment appearing through the event subscription while a marker in the same document survives, ruling
+   out a full reload as the cause;
+8. a >1 Mi-char, 20,000-line `/v1/view` response through the RPC and the same file rendered from sharded frame messages.
 
 The recovery check uses the e2e harness's pid/start-time snapshots and `/proc/<pid>/cmdline` only within that exact test
 set. It does not use pkill, killall, a global process-name match or a signal to the user's processes. The test shares
 `rr-e2e.lock`, so it cannot run beside `run.mjs` or `ui.mjs`. Cleanup is the same as theirs; exit 0 means all checks
 passed, 1 means a failure or process left, 3 means another run is active.
 
-Screenshots live under `pane/` in the throwaway test folder, or all run long under `REVIEW_RELAY_UI_SHOTS`. Failure also
-keeps `console.log`; the folder is deleted after a passing run unless that variable is set. This test and the phone
-follow-up are complementary: native phones remain untested.
+Screenshots live under `pane/` in the throwaway test folder; with `REVIEW_RELAY_UI_SHOTS=<folder>` they are written
+there instead, and stay after a passing run. Failure also keeps `console.log`; the folder is deleted after a passing
+run unless that variable is set. This test and the phone follow-up are complementary: native phones remain untested.

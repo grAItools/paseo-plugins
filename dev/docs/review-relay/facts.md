@@ -53,6 +53,9 @@ also checked F1–F9 on its own.
   `windows-amd64`, `windows-arm64`. Node's `x64` and `win32` must be mapped to `amd64` and `windows`.
   - paseo-vscode installs no extensions by default and never uninstalls any.
   - On this machine the VSIX was installed by hand and pinned, and `~/.local/bin/review-relay` is the same 0.11.0 file.
+- **F5b. Open VSX had a separate review implementation.** Measured on 2026-12-16: the Open VSX build of the Review
+  Relay extension, version 0.4.3, ran its own review server and did not share reviews with the 0.11+ core. It was
+  replaced with the GitHub VSIX. This is why the README and OVERVIEW say that 0.4.3 "keeps a review of its own".
 - **F6. Sending to agents.**
   - `paseo.agents.ref(id).send(text, { activeTurnBehavior: "queue", messageId })` waits for the agent's turn to end.
     Without that option a plugin's send interrupts the turn.
