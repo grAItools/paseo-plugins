@@ -58,6 +58,21 @@ export function allowedRequest(method: string, path: string): boolean {
   return ALLOWED.some(([allowedMethod, pattern]) => allowedMethod === method && pattern.test(withoutQuery(path)));
 }
 
+/** The query keys the page uses, both on `/v1/view`. */
+const PAGE_QUERY = ["path", "full"];
+
+/**
+ * The path to forward, or an error for a query key the page has no use for. Review Relay's `args`
+ * key replaces the arguments of `git diff`, options such as `--output=<path>` included.
+ */
+function pagePath(path: string): string {
+  // Parsed the way fetch parses it: a check of the raw text could miss what fetch then sends.
+  const url = new URL(path, "http://viewer.invalid");
+  const refused = [...url.searchParams.keys()].find((key) => !PAGE_QUERY.includes(key));
+  if (refused !== undefined) throw new Error(`the viewer pane refuses the query key ${JSON.stringify(refused)}`);
+  return `${url.pathname}${url.search}`;
+}
+
 /**
  * Forces `source: "human"` on every body the page writes to a comment endpoint. The API accepts it
  * and the viewer always sends it (facts.md F3); the bridge never lets a page claim to be an agent.
@@ -225,7 +240,7 @@ export class ViewerPane {
     const url = this.viewers.peek(root, kind);
     if (!url) throw new Error("the viewer is not running; reload its page");
     if (!allowedRequest(method, path)) throw new Error(`the viewer pane refuses ${method} ${path}`);
-    const response = await this.fetcher(`${url.replace(/\/$/, "")}${path}`, {
+    const response = await this.fetcher(`${url.replace(/\/$/, "")}${pagePath(path)}`, {
       method,
       ...(body === undefined
         ? {}

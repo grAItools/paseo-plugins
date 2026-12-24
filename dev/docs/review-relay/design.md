@@ -239,9 +239,9 @@ connected to when the call began. `commentId` must be a UUID. Writes are not ret
   `branch`, so parameterless launchers accept it; `files` shows every file. `server/pane.ts` resolves the workspace's
   review root, starts or reuses one `review-relay --no-window` process per root and kind, fetches `/` and the four known
   assets, and inlines them with a shim before `app.js`. An unknown or missing asset fails the whole page: no partial
-  render. The page runs in `HtmlFrame`, with `/v1` methods and paths allowlisted and comment writes forced to
-  `source:"human"`. Large responses are sharded below the frame's 4 MB message limit; SSE `state` and `navigate` events
-  cross the subscription.
+  render. The page runs in `HtmlFrame`, with `/v1` methods, paths and query keys allowlisted (Review Relay's `args` key
+  would pass options to `git diff`) and comment writes forced to `source:"human"`. Large responses are sharded below the
+  frame's 4 MB message limit; SSE `state` and `navigate` events cross the subscription.
 - **Viewer lifetime and recovery** ([ADR 0027](adr/0027-lease-pane-viewers-and-recover-the-frame.md)): each panel has a
   lease renewed every 30 seconds, released on unmount and expired after 90 seconds without renewal. Requests and
   events never start a replacement. A request or renewal that finds the viewer gone reloads the page once per failure

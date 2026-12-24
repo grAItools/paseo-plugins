@@ -156,11 +156,14 @@ function paneHarness() {
     startTimeoutMs: 500,
   });
   const fetched: string[] = [];
+  /** Each `/v1` request as sent, query included. */
+  const sent: string[] = [];
   const pane = new ViewerPane(viewers, {
     // The page's asset bodies are the fetch count, not their content, that this harness checks.
-    fetch: async (url) => {
-      const path = new URL(url).pathname;
+    fetch: async (url, init) => {
+      const { pathname: path, search } = new URL(url);
       fetched.push(path);
+      if (path.startsWith("/v1/")) sent.push(`${init?.method ?? "GET"} ${path}${search}`);
       const body = path === "/" ? PAGE : path.includes("icon") ? "<svg/>" : `/* ${path} */`;
       return new Response(body, { status: 200 });
     },
@@ -193,7 +196,7 @@ function paneHarness() {
     agent = next;
     for (const listener of connectionListeners) listener("/repo");
   };
-  return { pane, viewers, spawned, fetched, startViewer, changeAgent };
+  return { pane, viewers, spawned, fetched, sent, startViewer, changeAgent };
 }
 
 test("the first page is built once and served twice from the cache", async () => {
@@ -247,6 +250,23 @@ test("requests do not revive a stopped viewer; page recovery acquires a new proc
   assert.equal(harness.spawned.length, 2);
   await harness.pane.lease("ws", "branch", "lease-a", "release");
   await harness.viewers.stop();
+});
+
+test("the page cannot pass diff arguments to the viewer", async (t) => {
+  const { pane, viewers, sent, startViewer } = paneHarness();
+  t.after(() => viewers.stop());
+  const page = pane.page("ws", "branch", "lease-a");
+  await startViewer();
+  await page;
+  const args = encodeURIComponent('["--output=/tmp/x"]');
+  // Two are names that fetch turns into `args`; the last has a key the page never sends.
+  for (const query of [`args=${args}`, `path=a&args=${args}`, `scope=${args}`, `%61rgs=${args}`, `ar\tgs=${args}`, `path=a;args=${args}&other=1`]) {
+    await assert.rejects(pane.request("ws", "branch", "GET", `/v1/files?${query}`, undefined), /refuses the query key/, query);
+  }
+  assert.deepEqual(sent, [], "a refused request never reaches the viewer");
+  await pane.request("ws", "branch", "GET", "/v1/view?path=a%26b.ts&full=1", undefined);
+  await pane.request("ws", "branch", "GET", "/v1/files", undefined);
+  assert.deepEqual(sent, ["GET /v1/view?path=a%26b.ts&full=1", "GET /v1/files"]);
 });
 
 test("the event subscription publishes agent changes without an initial event racing the page", async (t) => {
