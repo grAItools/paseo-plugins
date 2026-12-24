@@ -69,3 +69,5 @@ changelog](../../../plugins/review-relay/CHANGELOG.md).
   **Accepted.** Show the binary lookup in the settings.
 - [0027](adr/0027-lease-pane-viewers-and-recover-the-frame.md)
   **Accepted.** Lease pane viewers and recover the frame once after a failure burst.
+- [0028](adr/0028-comparison-rides-on-the-file-list.md)
+  **Accepted.** Name the compared branches above the pane, read with each file list.

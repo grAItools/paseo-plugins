@@ -10,6 +10,7 @@
 // Checks (each prints PASS/FAIL with evidence, screenshots along the way):
 //   0  the "+" launcher lists and opens the review panel
 //   a  the frame renders a highlighted diff and receives Paseo's theme
+//   a  the line above the frame names target and source, and follows a commit
 //   b  the connected-agent chip opens that agent's tab
 //   c  killing the viewer process makes the pane reload and recover
 //   d  keyboard navigation, finder typing and real scrolling reach the frame
@@ -226,6 +227,8 @@ async function main() {
   repo = env.repo("repo");
   // A committed change and an uncommitted change on a branch, so --branch shows both.
   const git = (...args) => execFileSync("git", args, { cwd: repo, stdio: "ignore" });
+  // The fixture has no remote, so Review Relay compares with this branch, main or master by git's config.
+  const target = execFileSync("git", ["branch", "--show-current"], { cwd: repo, encoding: "utf8" }).trim();
   git("checkout", "-qb", "feature");
   // A .ts file, so the first rendered diff carries Highlight.js spans: the check covers highlighting.
   writeFileSync(path.join(repo, "committed.ts"), "export const one = 1;\nexport const two = 2;\n");
@@ -312,6 +315,15 @@ async function main() {
 
   const theme = await readFrameTheme();
   check("a the frame receives Paseo's theme", themeApplied(theme), themeApplied(theme) ? JSON.stringify(theme) : "no theme");
+
+  // Target left, source right; the commit made here reaches the line through the page's own polling.
+  const branches = await until("the comparison line", () => browser.find(`^${target}\\s*←\\s*feature$`), 20_000, 500).catch(() => null);
+  const detail = await browser.find("^1 commit \\+ uncommitted changes since [0-9a-f]{7}$");
+  check("a the pane names the target and source branches", Boolean(branches && detail), `${branches?.text ?? "no branches"} | ${detail?.text ?? "no detail"}`);
+  git("-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "commit", "-q", "--allow-empty", "-m", "a second commit");
+  const moved = await until("the second commit in the line", () => browser.find("^2 commits \\+ uncommitted changes since [0-9a-f]{7}$"), 20_000, 500).catch(() => null);
+  check("a the comparison follows a new commit", Boolean(moved), moved?.text ?? "the line did not change");
+  await browser.screenshot(path.join(shots, "comparison.png"));
 
   // The chip names the agent returned by review.viewer.page and navigates through openAgent.
   const chipText = `Connected to Viewer pane e2e agent`;

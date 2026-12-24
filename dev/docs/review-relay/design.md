@@ -252,6 +252,11 @@ connected to when the call began. `commentId` must be a UUID. Writes are not ret
   an agent. Paseo's colours are sent with the hello handshake and theme changes. Because `PluginTheme` has no mode
   field, light/dark is inferred from `surface0`; the shim sets `Hello.theme`, `color-scheme`, `data-paseo-theme`, seven
   `--paseo-*` variables and base body colours. It does not replace all of the viewer's CSS.
+- **Comparison line** ([ADR 0028](adr/0028-comparison-rides-on-the-file-list.md)): above the chip, `target ← source` and
+  the commits and uncommitted changes since their merge base. The answer to the page's own `GET /v1/files` carries it:
+  the target and merge base come from that file list, the source from `git status` and `git rev-list` in the root
+  (`server/comparison.ts`). The files view compares nothing and shows no line; nor does the pane when git fails, which
+  is logged once. The list waits at most 300 ms for git. The text is in `client/comparison-label.ts`.
 - **Viewer fallback:** `review.viewer` accepts `{agentId, kind}` or `{workspaceId, kind}` and returns a browser-held
   URL. Apps without `HtmlFrame` still get the guard and desktop browser button, as do explicit Retry actions on errors.
   Browser tabs cannot renew, so their viewers stay until plugin shutdown. Phones have no browser fallback and are
@@ -276,7 +281,8 @@ In `shared/contracts.ts`:
 - `review.viewer.lease({ workspaceId, kind, leaseId, action: "renew" | "release" })` returns `running:false` when a
   renewal finds no live process.
 - `review.viewer.request({ workspaceId, kind, method, path, body? })` forwards one allowlisted request without starting
-  a viewer; `review.viewer.events` relays viewer events and connected-agent changes.
+  a viewer, and adds `comparison` to a file list; `review.viewer.events` relays viewer events and connected-agent
+  changes.
 - `review.status({ agentId })` returns `{ connected, root?, waiting, unsent, overallUnsent, online, binary?, version?,
   tmpdir, mode, held?, failed?, error? }`.
 
@@ -300,6 +306,7 @@ plugins/review-relay/
   server/tools.ts        the agent tools
   server/viewer.ts       the --no-window viewer processes and their leases
   server/pane.ts         viewer page inlining, request allowlist, SSE and agent events
+  server/comparison.ts   what the branch view compares: target, source and commit count
   server/paseo-ports.ts  the plugin's access to Paseo
   server/types.ts        shared server types
   shared/contracts.ts    RPCs, settings schema, timeline row schema

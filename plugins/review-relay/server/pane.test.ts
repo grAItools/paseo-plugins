@@ -4,7 +4,7 @@ import test from "node:test";
 import vm from "node:vm";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { allowedRequest, forceHumanSource, inlinePage, PAGE_ASSETS, SHIM, ViewerPane } from "./pane.ts";
+import { allowedRequest, forceHumanSource, inlinePage, PAGE_ASSETS, type PaneDeps, SHIM, ViewerPane } from "./pane.ts";
 import { type ViewerChild, Viewers } from "./viewer.ts";
 import { shard } from "../client/viewer-shard.ts";
 
@@ -142,7 +142,9 @@ class FakeViewerChild extends EventEmitter implements ViewerChild {
 }
 
 /** A Viewers whose spawn fakes the process, and a fetch that serves a small viewer. */
-function paneHarness() {
+function paneHarness(
+  overrides: Pick<PaneDeps, "comparisons" | "log"> & { answer?: (path: string) => string | undefined } = {},
+) {
   const spawned: FakeViewerChild[] = [];
   const connectionListeners = new Set<(root: string) => void>();
   let agent: { id: string; title: string } | null = { id: "agent-a", title: "Review agent" };
@@ -164,7 +166,7 @@ function paneHarness() {
       const { pathname: path, search } = new URL(url);
       fetched.push(path);
       if (path.startsWith("/v1/")) sent.push(`${init?.method ?? "GET"} ${path}${search}`);
-      const body = path === "/" ? PAGE : path.includes("icon") ? "<svg/>" : `/* ${path} */`;
+      const body = overrides.answer?.(path) ?? (path === "/" ? PAGE : path.includes("icon") ? "<svg/>" : `/* ${path} */`);
       return new Response(body, { status: 200 });
     },
     resolveRoot: async (workspaceId) => {
@@ -177,6 +179,8 @@ function paneHarness() {
       connectionListeners.add(listener);
       return () => connectionListeners.delete(listener);
     },
+    ...(overrides.comparisons ? { comparisons: overrides.comparisons } : {}),
+    ...(overrides.log ? { log: overrides.log } : {}),
   });
   const printed = new Set<FakeViewerChild>();
   /** Waits for the newest unstarted viewer and prints its URL, as the binary's first stdout line. */
@@ -299,6 +303,63 @@ test("the event subscription publishes agent changes without an initial event ra
   harness.changeAgent(null);
   await waitForEvents(2);
   assert.deepEqual(seen.at(-1), { name: "agent", data: null });
+});
+
+const MERGE_BASE = "a".repeat(40);
+const HEAD = "b".repeat(40);
+const FILES = { files: [], diff: { args: ["--merge-base", "origin/main"], base: { name: "origin/main", commit: MERGE_BASE } } };
+
+/** A started pane whose viewer answers every `/v1` request with `body`. */
+async function comparingPane(kind: "branch" | "files", body: unknown, comparisons: PaneDeps["comparisons"]) {
+  const logged: string[] = [];
+  const harness = paneHarness({
+    comparisons,
+    log: (line) => logged.push(line),
+    answer: (path) => (path.startsWith("/v1/") ? JSON.stringify(body) : undefined),
+  });
+  const page = harness.pane.page("ws", kind, "lease-a");
+  await harness.startViewer();
+  await page;
+  return { ...harness, logged };
+}
+
+test("a branch file list carries its target and source; other answers carry neither", async (t) => {
+  const source = { branch: "feature", commit: HEAD, uncommitted: true };
+  const { pane, viewers } = await comparingPane("branch", FILES, {
+    read: async (root, target) => (assert.equal(root, "/repo"), { target, source, commits: 3 }),
+  });
+  t.after(() => viewers.stop());
+  assert.deepEqual(await pane.request("ws", "branch", "GET", "/v1/files", undefined), {
+    status: 200,
+    body: FILES,
+    comparison: { target: { name: "origin/main", commit: MERGE_BASE }, source, commits: 3 },
+  });
+  assert.ok(!("comparison" in (await pane.request("ws", "branch", "GET", "/v1/comments", undefined))));
+});
+
+test("the files view compares nothing and runs no git", async (t) => {
+  const { pane, viewers } = await comparingPane("files", { files: [], diff: null }, {
+    read: async () => assert.fail("git ran"),
+  });
+  t.after(() => viewers.stop());
+  assert.equal((await pane.request("ws", "files", "GET", "/v1/files", undefined)).comparison, null);
+});
+
+test("a git failure costs the comparison, not the file list, and is logged once", async (t) => {
+  const { pane, viewers, logged } = await comparingPane("branch", FILES, {
+    read: async () => Promise.reject(new Error("git is gone")),
+  });
+  t.after(() => viewers.stop());
+  for (let poll = 0; poll < 3; poll += 1) {
+    assert.deepEqual(await pane.request("ws", "branch", "GET", "/v1/files", undefined), { status: 200, body: FILES, comparison: null });
+  }
+  assert.deepEqual(logged, ["pane comparison failed: git is gone"]);
+});
+
+test("a file list goes out without a comparison while git has not answered", async (t) => {
+  const { pane, viewers } = await comparingPane("branch", FILES, { read: async () => undefined });
+  t.after(() => viewers.stop());
+  assert.deepEqual(await pane.request("ws", "branch", "GET", "/v1/files", undefined), { status: 200, body: FILES });
 });
 
 // ---- The shim, run in a fake frame -------------------------------------------------------------

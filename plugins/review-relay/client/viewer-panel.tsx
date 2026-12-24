@@ -17,8 +17,10 @@ import {
   viewerRequestRpc,
   viewerRpc,
   type ViewerAgent,
+  type ViewerComparison,
   type ViewerKind,
 } from "../shared/contracts.ts";
+import { comparisonLabel, sameComparison } from "./comparison-label.ts";
 import { viewerErrorAdvice } from "./viewer-errors.ts";
 import { ViewerHandshake } from "./viewer-handshake.ts";
 import { renewalAction, ViewerRecovery } from "./viewer-recovery.ts";
@@ -69,6 +71,7 @@ export function ViewerPanel({
   const [browserError, setBrowserError] = useState<string | null>(null);
   const [browserBusy, setBrowserBusy] = useState(false);
   const [agent, setAgent] = useState<ViewerAgent | null>(null);
+  const [comparison, setComparison] = useState<ViewerComparison | null>(null);
   const [pageState, setPageState] = useState<PageState>({ status: "loading" });
   const [leaseBase] = useState(() => `pane-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
   const leaseId = `${leaseBase}:${kind}`;
@@ -134,6 +137,7 @@ export function ViewerPanel({
     handshakeRef.current.reset();
     frameOutboxRef.current = [];
     setPageState({ status: "loading" });
+    setComparison(null);
     setBrowserError(null);
     const timeout = setTimeout(() => {
       if (!mountedRef.current || loadSequenceRef.current !== sequence) return;
@@ -305,7 +309,11 @@ export function ViewerPanel({
         })
           .then((answer) => {
             if (!handshakeRef.current.ownsResponse(epoch)) return;
-            if (loadSequenceRef.current === sequence) recoveryRef.current.requestSucceeded();
+            if (loadSequenceRef.current === sequence) {
+              recoveryRef.current.requestSucceeded();
+              const next = answer.comparison;
+              if (next !== undefined) setComparison((current) => (sameComparison(current, next) ? current : next));
+            }
             const response: HostMessage = {
               v: 1,
               type: "response",
@@ -362,6 +370,9 @@ export function ViewerPanel({
       error: { color: colors.statusDanger, fontSize: small },
       detail: { color: colors.foregroundMuted, fontSize: small },
       message: { color: colors.foreground, fontSize: size },
+      comparison: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "baseline" as const, columnGap: 8 },
+      branches: { color: colors.foreground, fontSize: size, fontWeight: "600" as const },
+      arrow: { color: colors.foregroundMuted, fontWeight: "400" as const },
       agent: { color: agent ? colors.accent : colors.foregroundMuted, fontSize: small, fontWeight: "600" as const },
       button: {
         alignSelf: "flex-start" as const,
@@ -391,6 +402,8 @@ export function ViewerPanel({
       </Text>
     </Pressable>
   );
+
+  const compared = comparison && comparisonLabel(comparison);
 
   if (!hasFrame) {
     return (
@@ -453,6 +466,16 @@ export function ViewerPanel({
   return (
     <View style={styles.root}>
       <View style={styles.bar}>
+        {compared && (
+          <View accessible accessibilityLabel={compared.spoken} style={styles.comparison}>
+            <Text style={styles.branches}>
+              {compared.target}
+              <Text style={styles.arrow}> ← </Text>
+              {compared.source}
+            </Text>
+            <Text style={styles.detail}>{compared.detail}</Text>
+          </View>
+        )}
         {agentChip}
         {clipboard !== null && (
           <Text style={styles.detail} numberOfLines={1}>Copied: {clipboard}</Text>

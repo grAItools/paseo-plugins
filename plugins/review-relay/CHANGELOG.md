@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+
+- The Review pane names what it compares, target first as on GitHub: `origin/main ← my-branch`, with the number of
+  commits, whether there are uncommitted changes, and the commit the diff starts from.
+
 ## [0.5.1] - 2026-12-25
 
 ### Security

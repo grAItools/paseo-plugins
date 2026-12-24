@@ -2,7 +2,8 @@
 // string with a shim, the page's `/v1` requests forwarded to the viewer process, and the viewer's
 // SSE events relayed to the pane's subscription. Pure helpers are unit-tested in pane.test.ts.
 import type { SubscriptionInput, SubscriptionEvent } from "@getpaseo/plugin";
-import type { ViewerAgent, viewerEventsSubscription } from "../shared/contracts.ts";
+import type { ViewerAgent, ViewerComparison, viewerEventsSubscription } from "../shared/contracts.ts";
+import { Comparisons, targetOf } from "./comparison.ts";
 import { type ViewKind, Viewers } from "./viewer.ts";
 
 /** A `fetch` the pane uses to reach the viewer: Node's, in production. Never sends an `Origin` header. */
@@ -19,6 +20,8 @@ export interface PaneDeps {
   connectedAgent(root: string): Promise<ViewerAgent | null>;
   /** Connection changes for the agent chip; the listener receives the changed root. */
   onConnectionChange(listener: (root: string) => void): () => void;
+  /** Reads what the branch view compares; git in the root, in production. */
+  comparisons?: Pick<Comparisons, "read">;
   /** Where the SSE reader writes real warnings, for the plugin log. */
   log?(line: string): void;
   /** Timers, for tests. */
@@ -153,6 +156,9 @@ export class ViewerPane {
   private readonly viewers: Viewers;
   private readonly deps: PaneDeps;
   private readonly fetcher: PaneFetch;
+  private readonly comparisons: Pick<Comparisons, "read">;
+  /** Roots whose last comparison failed: the page polls, so each failure is logged once. */
+  private readonly comparisonFailed = new Set<string>();
   /** root+kind -> inlined page, dropped when the viewer process for it restarts. */
   private readonly pages = new Map<string, Promise<string>>();
 
@@ -160,6 +166,7 @@ export class ViewerPane {
     this.viewers = viewers;
     this.deps = deps;
     this.fetcher = deps.fetch ?? ((url, init) => fetch(url, init));
+    this.comparisons = deps.comparisons ?? new Comparisons();
     viewers.pageCache = this.pages;
   }
 
@@ -233,9 +240,16 @@ export class ViewerPane {
   /**
    * Forwards one of the page's `/v1` requests to the workspace's viewer, after the allowlist and
    * `source: "human"` forcing. Returns the viewer's status and body; only a bridge failure (no
-   * viewer, a refused request, a dead process) rejects.
+   * viewer, a refused request, a dead process) rejects. A file list also carries what it compares
+   * (ADR 0028).
    */
-  async request(workspaceId: string, kind: ViewKind, method: string, path: string, body: unknown): Promise<{ status: number; body: unknown }> {
+  async request(
+    workspaceId: string,
+    kind: ViewKind,
+    method: string,
+    path: string,
+    body: unknown,
+  ): Promise<{ status: number; body: unknown; comparison?: ViewerComparison | null }> {
     const root = await this.deps.resolveRoot(workspaceId);
     const url = this.viewers.peek(root, kind);
     if (!url) throw new Error("the viewer is not running; reload its page");
@@ -246,7 +260,30 @@ export class ViewerPane {
         ? {}
         : { body: JSON.stringify(forceHumanSource(method, path, body)), headers: { "content-type": "application/json" } }),
     });
-    return { status: response.status, body: await parseBody(response) };
+    const answer = { status: response.status, body: await parseBody(response) };
+    if (method !== "GET" || withoutQuery(path) !== "/v1/files") return answer;
+    const comparison = await this.comparison(root, answer.body);
+    return comparison === undefined ? answer : { ...answer, comparison };
+  }
+
+  /**
+   * What a file list compares: null for nothing, undefined while git has not answered yet. Never
+   * rejects: the line is no reason to lose the list.
+   */
+  private async comparison(root: string, body: unknown): Promise<ViewerComparison | null | undefined> {
+    const target = targetOf(body);
+    if (!target) return null;
+    try {
+      const comparison = await this.comparisons.read(root, target);
+      this.comparisonFailed.delete(root);
+      return comparison;
+    } catch (error) {
+      if (!this.comparisonFailed.has(root)) {
+        this.comparisonFailed.add(root);
+        this.deps.log?.(`pane comparison failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return null;
+    }
   }
 
   /**

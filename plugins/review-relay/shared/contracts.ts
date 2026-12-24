@@ -195,6 +195,17 @@ export const viewerLeaseRpc = defineRpc({
   }),
 });
 
+/** The two sides of the branch view's diff, which runs from their merge base to the files on disk. */
+export const ViewerComparison = z.object({
+  /** What the branch is compared with, as Review Relay names it; `commit` is the merge base. */
+  target: z.object({ name: z.string().min(1), commit: z.string() }),
+  /** What is checked out: `branch` is null on a detached HEAD, `commit` is HEAD. */
+  source: z.object({ branch: z.string().nullable(), commit: z.string(), uncommitted: z.boolean() }),
+  /** Commits from the merge base to HEAD. */
+  commits: z.number().int().nonnegative(),
+});
+export type ViewerComparison = z.infer<typeof ViewerComparison>;
+
 /** One `/v1` request forwarded to the viewer (the page's own traffic, bridged over plugin RPC). */
 export const viewerRequestRpc = defineRpc({
   name: "review.viewer.request",
@@ -210,6 +221,11 @@ export const viewerRequestRpc = defineRpc({
     status: z.number().int(),
     /** The viewer's answer body: parsed JSON when it is JSON, text otherwise. */
     body: z.unknown(),
+    /**
+     * With a file list (`GET /v1/files`) only: what that list compares, or null when it compares
+     * nothing (the files view) or git failed. Left out while git has not answered yet.
+     */
+    comparison: ViewerComparison.nullable().optional(),
   }),
 });
 
