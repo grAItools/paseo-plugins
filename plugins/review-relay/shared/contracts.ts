@@ -195,14 +195,32 @@ export const viewerLeaseRpc = defineRpc({
   }),
 });
 
+/** A full object id. These become git arguments, so nothing else may pass for one. */
+const CommitId = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+
+/**
+ * A part of the branch's changes to show instead of all of them (ADR 0029): what came after `base`,
+ * up to and including `head`, or up to the files on disk when `head` is null. `HEAD` as the base
+ * leaves the uncommitted changes alone.
+ */
+export const ViewerRange = z
+  .object({ base: z.union([z.literal("HEAD"), CommitId]), head: CommitId.nullable() })
+  .refine(({ base, head }) => base !== "HEAD" || head === null, { message: "nothing comes after HEAD but the files on disk" });
+export type ViewerRange = z.infer<typeof ViewerRange>;
+
 /** The two sides of the branch view's diff, which runs from their merge base to the files on disk. */
 export const ViewerComparison = z.object({
-  /** What the branch is compared with, as Review Relay names it; `commit` is the merge base. */
+  /**
+   * What the branch is compared with, as Review Relay names it; `commit` is where the diff starts:
+   * the merge base, or the base of the range asked for.
+   */
   target: z.object({ name: z.string().min(1), commit: z.string() }),
   /** What is checked out: `branch` is null on a detached HEAD, `commit` is HEAD. */
   source: z.object({ branch: z.string().nullable(), commit: z.string(), uncommitted: z.boolean() }),
-  /** Commits from the merge base to HEAD. */
+  /** Commits from there to HEAD, or to the end of the range asked for. */
   commits: z.number().int().nonnegative(),
+  /** The range asked for is no longer part of the branch, as after a rebase. */
+  gone: z.boolean(),
 });
 export type ViewerComparison = z.infer<typeof ViewerComparison>;
 
@@ -215,6 +233,8 @@ export const viewerRequestRpc = defineRpc({
     path: z.string().min(1),
     /** The JSON body the page sent, if any. */
     body: z.unknown().optional(),
+    /** Branch view only: the part of the branch's changes the pane shows. Left out for all of them. */
+    range: ViewerRange.optional(),
   }),
   output: z.object({
     /** The viewer's HTTP status; a bridge failure itself is an RPC error. */
@@ -226,6 +246,29 @@ export const viewerRequestRpc = defineRpc({
      * nothing (the files view) or git failed. Left out while git has not answered yet.
      */
     comparison: ViewerComparison.nullable().optional(),
+  }),
+});
+
+/** One commit of the branch, with the parent that a range starting at this commit has as its base. */
+export const BranchCommit = z.object({
+  commit: CommitId,
+  parent: CommitId,
+  subject: z.string(),
+  /** Committer date, ISO 8601. */
+  date: z.string(),
+});
+export type BranchCommit = z.infer<typeof BranchCommit>;
+
+/** The branch's own commits, newest first, for the pane's commit picker (ADR 0029). */
+export const viewerCommitsRpc = defineRpc({
+  name: "review.viewer.commits",
+  input: z.object({ workspaceId: z.string().min(1) }),
+  output: z.object({
+    ok: z.boolean(),
+    commits: z.array(BranchCommit).optional(),
+    /** The branch has older commits that are not listed. */
+    more: z.boolean().optional(),
+    error: z.string().optional(),
   }),
 });
 

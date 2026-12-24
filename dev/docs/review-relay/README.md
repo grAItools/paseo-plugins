@@ -71,3 +71,5 @@ changelog](../../../plugins/review-relay/CHANGELOG.md).
   **Accepted.** Lease pane viewers and recover the frame once after a failure burst.
 - [0028](adr/0028-comparison-rides-on-the-file-list.md)
   **Accepted.** Name the compared branches above the pane, read with each file list.
+- [0029](adr/0029-review-a-part-of-the-branch.md)
+  **Accepted.** Review a part of the branch by overriding the diff per request; older commits are read-only.

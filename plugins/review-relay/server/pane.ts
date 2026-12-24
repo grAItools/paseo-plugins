@@ -2,8 +2,8 @@
 // string with a shim, the page's `/v1` requests forwarded to the viewer process, and the viewer's
 // SSE events relayed to the pane's subscription. Pure helpers are unit-tested in pane.test.ts.
 import type { SubscriptionInput, SubscriptionEvent } from "@getpaseo/plugin";
-import type { ViewerAgent, ViewerComparison, viewerEventsSubscription } from "../shared/contracts.ts";
-import { Comparisons, targetOf } from "./comparison.ts";
+import type { BranchCommit, ViewerAgent, ViewerComparison, ViewerRange, viewerEventsSubscription } from "../shared/contracts.ts";
+import { branchCommits, Comparisons, targetOf, type Target } from "./comparison.ts";
 import { type ViewKind, Viewers } from "./viewer.ts";
 
 /** A `fetch` the pane uses to reach the viewer: Node's, in production. Never sends an `Origin` header. */
@@ -22,6 +22,8 @@ export interface PaneDeps {
   onConnectionChange(listener: (root: string) => void): () => void;
   /** Reads what the branch view compares; git in the root, in production. */
   comparisons?: Pick<Comparisons, "read">;
+  /** Lists the branch's commits since a commit; git in the root, in production. */
+  commits?: (root: string, base: string) => Promise<{ commits: BranchCommit[]; more: boolean }>;
   /** Where the SSE reader writes real warnings, for the plugin log. */
   log?(line: string): void;
   /** Timers, for tests. */
@@ -65,15 +67,28 @@ export function allowedRequest(method: string, path: string): boolean {
 const PAGE_QUERY = ["path", "full"];
 
 /**
- * The path to forward, or an error for a query key the page has no use for. Review Relay's `args`
- * key replaces the arguments of `git diff`, options such as `--output=<path>` included.
+ * The page's path with the diff arguments of `range` added where the viewer draws or marks a diff
+ * (ADR 0029). Review Relay hands `args` to `git diff` as they are, options such as `--output`
+ * included, so only this function may set them, and any key the page has no use for is refused.
  */
-function pagePath(path: string): string {
+export function rangedPath(path: string, range?: ViewerRange): string {
   // Parsed the way fetch parses it: a check of the raw text could miss what fetch then sends.
   const url = new URL(path, "http://viewer.invalid");
   const refused = [...url.searchParams.keys()].find((key) => !PAGE_QUERY.includes(key));
   if (refused !== undefined) throw new Error(`the viewer pane refuses the query key ${JSON.stringify(refused)}`);
+  if (range && /^\/v1\/(files|view|reviewed)$/.test(url.pathname)) {
+    url.searchParams.set("args", JSON.stringify(range.head === null ? [range.base] : [range.base, range.head]));
+  }
   return `${url.pathname}${url.search}`;
+}
+
+/**
+ * True for a write that a range of older commits cannot take. A comment stores its line in the file
+ * on disk and no commit, so one written on, or moved by, an older version lands on another line. Review
+ * marks, the layout and the overall comment name no line.
+ */
+function refusedOnOldCommits(method: string, path: string): boolean {
+  return method !== "GET" && !/^\/v1\/(reviewed|layout|overall)$/.test(withoutQuery(path));
 }
 
 /**
@@ -157,6 +172,9 @@ export class ViewerPane {
   private readonly deps: PaneDeps;
   private readonly fetcher: PaneFetch;
   private readonly comparisons: Pick<Comparisons, "read">;
+  private readonly commitsSince: NonNullable<PaneDeps["commits"]>;
+  /** Root -> its target's name: a file list of a range does not carry it. Fixed when a viewer starts. */
+  private readonly targetNames = new Map<string, string>();
   /** Roots whose last comparison failed: the page polls, so each failure is logged once. */
   private readonly comparisonFailed = new Set<string>();
   /** root+kind -> inlined page, dropped when the viewer process for it restarts. */
@@ -167,6 +185,7 @@ export class ViewerPane {
     this.deps = deps;
     this.fetcher = deps.fetch ?? ((url, init) => fetch(url, init));
     this.comparisons = deps.comparisons ?? new Comparisons();
+    this.commitsSince = deps.commits ?? ((root, base) => branchCommits(root, base));
     viewers.pageCache = this.pages;
   }
 
@@ -241,7 +260,7 @@ export class ViewerPane {
    * Forwards one of the page's `/v1` requests to the workspace's viewer, after the allowlist and
    * `source: "human"` forcing. Returns the viewer's status and body; only a bridge failure (no
    * viewer, a refused request, a dead process) rejects. A file list also carries what it compares
-   * (ADR 0028).
+   * (ADR 0028). With `range`, the branch view shows only that part of the branch (ADR 0029).
    */
   async request(
     workspaceId: string,
@@ -249,20 +268,30 @@ export class ViewerPane {
     method: string,
     path: string,
     body: unknown,
+    range?: ViewerRange,
   ): Promise<{ status: number; body: unknown; comparison?: ViewerComparison | null }> {
     const root = await this.deps.resolveRoot(workspaceId);
     const url = this.viewers.peek(root, kind);
     if (!url) throw new Error("the viewer is not running; reload its page");
     if (!allowedRequest(method, path)) throw new Error(`the viewer pane refuses ${method} ${path}`);
-    const response = await this.fetcher(`${url.replace(/\/$/, "")}${pagePath(path)}`, {
+    const shown = kind === "branch" ? range : undefined;
+    const forwarded = rangedPath(path, shown);
+    const oldCommits = shown !== undefined && shown.head !== null;
+    if (oldCommits && refusedOnOldCommits(method, path)) {
+      // An answer, not a rejection: the page shows it, while a rejection reloads the page.
+      return { status: 409, body: { error: "older commits are read-only: show changes up to now to comment" } };
+    }
+    const response = await this.fetcher(`${url.replace(/\/$/, "")}${forwarded}`, {
       method,
       ...(body === undefined
         ? {}
         : { body: JSON.stringify(forceHumanSource(method, path, body)), headers: { "content-type": "application/json" } }),
     });
     const answer = { status: response.status, body: await parseBody(response) };
-    if (method !== "GET" || withoutQuery(path) !== "/v1/files") return answer;
-    const comparison = await this.comparison(root, answer.body);
+    if (method !== "GET") return answer;
+    if (oldCommits && withoutQuery(path) === "/v1/comments") return { ...answer, body: withoutComments(answer.body) };
+    if (withoutQuery(path) !== "/v1/files") return answer;
+    const comparison = await this.comparison(root, url, answer.body, shown);
     return comparison === undefined ? answer : { ...answer, comparison };
   }
 
@@ -270,11 +299,17 @@ export class ViewerPane {
    * What a file list compares: null for nothing, undefined while git has not answered yet. Never
    * rejects: the line is no reason to lose the list.
    */
-  private async comparison(root: string, body: unknown): Promise<ViewerComparison | null | undefined> {
-    const target = targetOf(body);
-    if (!target) return null;
+  private async comparison(
+    root: string,
+    url: string,
+    body: unknown,
+    range?: ViewerRange,
+  ): Promise<ViewerComparison | null | undefined> {
     try {
-      const comparison = await this.comparisons.read(root, target);
+      const target = range ? await this.rangeTarget(root, url, range) : targetOf(body);
+      if (!target) return null;
+      if (!range) this.targetNames.set(root, target.name);
+      const comparison = await this.comparisons.read(root, target, range);
       this.comparisonFailed.delete(root);
       return comparison;
     } catch (error) {
@@ -284,6 +319,35 @@ export class ViewerPane {
       }
       return null;
     }
+  }
+
+  /** The branch's target for a range, whose own file list names only the range's base. */
+  private async rangeTarget(root: string, url: string, range: ViewerRange): Promise<Target | null> {
+    const name = this.targetNames.get(root);
+    if (name !== undefined) return { name, commit: range.base };
+    // Only after a plugin restart under an open pane: any other pane listed the whole branch first.
+    const target = await this.branchTarget(url);
+    if (target) this.targetNames.set(root, target.name);
+    return target;
+  }
+
+  /** The target of the whole branch, from a file list without a range. */
+  private async branchTarget(url: string): Promise<Target | null> {
+    const response = await this.fetcher(`${url.replace(/\/$/, "")}/v1/files`);
+    const body = await parseBody(response);
+    if (!response.ok) throw new Error((body as { error?: string } | null)?.error ?? `HTTP ${response.status}`);
+    return targetOf(body);
+  }
+
+  /** The branch's commits for the picker, newest first; `more` when the oldest are left out. */
+  async commits(workspaceId: string): Promise<{ commits: BranchCommit[]; more: boolean }> {
+    const root = await this.deps.resolveRoot(workspaceId);
+    const url = this.viewers.peek(root, "branch");
+    if (!url) throw new Error("the viewer is not running; reload its page");
+    // Asked anew: a rebase or a fetch moves the merge base while a range is shown.
+    const target = await this.branchTarget(url);
+    if (!target) throw new Error("this branch is compared with nothing");
+    return this.commitsSince(root, target.commit);
   }
 
   /**
@@ -442,6 +506,11 @@ export class ViewerPane {
       }
     }
   }
+}
+
+/** A review without its comments: their lines are those of the files on disk, not of older commits. */
+function withoutComments(body: unknown): unknown {
+  return typeof body === "object" && body !== null && "comments" in body ? { ...body, comments: [] } : body;
 }
 
 /** The viewer's answer body: parsed JSON when it is JSON, the raw text otherwise. */

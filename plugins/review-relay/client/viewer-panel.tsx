@@ -19,7 +19,9 @@ import {
   type ViewerAgent,
   type ViewerComparison,
   type ViewerKind,
+  type ViewerRange,
 } from "../shared/contracts.ts";
+import { CommitPicker } from "./commit-picker.tsx";
 import { comparisonLabel, sameComparison } from "./comparison-label.ts";
 import { viewerErrorAdvice } from "./viewer-errors.ts";
 import { ViewerHandshake } from "./viewer-handshake.ts";
@@ -72,6 +74,10 @@ export function ViewerPanel({
   const [browserBusy, setBrowserBusy] = useState(false);
   const [agent, setAgent] = useState<ViewerAgent | null>(null);
   const [comparison, setComparison] = useState<ViewerComparison | null>(null);
+  // The part of the branch to show; null for all of it. It outlives page reloads, not the pane.
+  const [picked, setPicked] = useState<ViewerRange | null>(null);
+  const range = kind === "branch" ? picked : null;
+  const [picking, setPicking] = useState(false);
   const [pageState, setPageState] = useState<PageState>({ status: "loading" });
   const [leaseBase] = useState(() => `pane-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
   const leaseId = `${leaseBase}:${kind}`;
@@ -229,6 +235,8 @@ export function ViewerPanel({
     });
   });
 
+  // Another range reloads the page, so nothing drawn from the old one stays: the open file, its
+  // reviewed marks, an answer still on its way.
   useEffect(() => {
     if (!hasFrame) return;
     recoveryRef.current.reset();
@@ -236,7 +244,7 @@ export function ViewerPanel({
     return () => {
       loadSequenceRef.current += 1;
     };
-  }, [hasFrame, loadPage]);
+  }, [hasFrame, loadPage, range]);
 
   useEffect(() => {
     if (subscription.status === "error") {
@@ -306,6 +314,7 @@ export function ViewerPanel({
           method: decoded.method as "GET",
           path: decoded.path,
           ...(decoded.body === undefined ? {} : { body: decoded.body }),
+          ...(range ? { range } : {}),
         })
           .then((answer) => {
             if (!handshakeRef.current.ownsResponse(epoch)) return;
@@ -332,7 +341,7 @@ export function ViewerPanel({
           });
       }
     },
-    [kind, postToFrame, pushError, request, sendReady, workspaceId],
+    [kind, postToFrame, pushError, range, request, sendReady, workspaceId],
   );
 
   const onLoad = useCallback(() => {
@@ -383,6 +392,8 @@ export function ViewerPanel({
         paddingHorizontal: 12,
         paddingVertical: 7,
       },
+      compared: { flexDirection: "row" as const, flexWrap: "wrap" as const, alignItems: "center" as const, gap: 8 },
+      smallButton: { borderColor: colors.border, borderRadius: 6, borderWidth: 1, paddingHorizontal: 8, paddingVertical: 3 },
       buttonText: { color: colors.foreground, fontSize: small, fontWeight: "600" as const },
     }),
     [agent, colors, layout.compact, size, small],
@@ -403,7 +414,7 @@ export function ViewerPanel({
     </Pressable>
   );
 
-  const compared = comparison && comparisonLabel(comparison);
+  const compared = comparison && comparisonLabel(comparison, range);
 
   if (!hasFrame) {
     return (
@@ -466,15 +477,40 @@ export function ViewerPanel({
   return (
     <View style={styles.root}>
       <View style={styles.bar}>
-        {compared && (
-          <View accessible accessibilityLabel={compared.spoken} style={styles.comparison}>
-            <Text style={styles.branches}>
-              {compared.target}
-              <Text style={styles.arrow}> ← </Text>
-              {compared.source}
-            </Text>
-            <Text style={styles.detail}>{compared.detail}</Text>
+        {kind === "branch" && (
+          <View style={styles.compared}>
+            {compared && (
+              <View accessible accessibilityLabel={compared.spoken} style={styles.comparison}>
+                <Text style={styles.branches}>
+                  {compared.target}
+                  <Text style={styles.arrow}> ← </Text>
+                  {compared.source}
+                </Text>
+                <Text style={styles.detail}>{compared.detail}</Text>
+              </View>
+            )}
+            <Pressable accessibilityRole="button" onPress={() => setPicking(true)} style={styles.smallButton}>
+              <Text style={styles.buttonText}>Choose commits</Text>
+            </Pressable>
+            {range && (
+              <Pressable accessibilityRole="button" onPress={() => setPicked(null)} style={styles.smallButton}>
+                <Text style={styles.buttonText}>Show all changes</Text>
+              </Pressable>
+            )}
           </View>
+        )}
+        {picking && kind === "branch" && (
+          <CommitPicker
+            theme={theme}
+            workspaceId={workspaceId}
+            range={range}
+            onClose={() => setPicking(false)}
+            onPick={(next) => {
+              setPicking(false);
+              // Choosing what is shown already must not reload the page.
+              setPicked((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
+            }}
+          />
         )}
         {agentChip}
         {clipboard !== null && (

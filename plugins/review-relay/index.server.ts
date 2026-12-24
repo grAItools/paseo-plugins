@@ -32,6 +32,7 @@ import {
   statusRpc,
   submitRpc,
   usageRpc,
+  viewerCommitsRpc,
   viewerEventsSubscription,
   viewerLeaseRpc,
   viewerPageRpc,
@@ -187,9 +188,17 @@ export default function contribute(server: PluginServerContext) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
-  server.handle(viewerRequestRpc, async ({ workspaceId, kind, method, path, body }, context) => {
+  server.handle(viewerRequestRpc, async ({ workspaceId, kind, method, path, body, range }, context) => {
     await take(context);
-    return pane.request(workspaceId, kind, method, path, body);
+    return pane.request(workspaceId, kind, method, path, body, range);
+  });
+  server.handle(viewerCommitsRpc, async ({ workspaceId }, context) => {
+    await take(context);
+    try {
+      return { ok: true, ...(await pane.commits(workspaceId)) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   });
   server.handle(viewerEventsSubscription, (input, context) => {
     // The subscription's context has a Paseo client too (PluginHandlerContext); adopt it so
