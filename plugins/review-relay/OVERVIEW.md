@@ -4,10 +4,10 @@ agent, and its answers appear in place. Needs Paseo 0.21.6 or later and Review R
 Review Relay keeps one review per workspace root, and every front end joins it:
 
 - **Agent chat:** run `/review-relay` in an agent to connect it to the review of its working directory.
-- **Review pane:** open **Review** from the workspace **+** or Ctrl+T tab menu, or run `/review-relay view`. Add
-  `files` to show every file instead of the branch's changes. The pane follows Paseo's theme, shows the connected
-  agent and recovers after a viewer failure. Desktop also has an **Open in browser tab** fallback. Phones have no
-  browser fallback and are untested.
+- **Review pane:** open **Review** from the workspace **+** or Ctrl+T tab menu, or run `/review-relay view`. Add `files`
+  to show every file instead of the branch's changes. The pane names the branches it compares, follows Paseo's theme,
+  shows the connected agent and recovers after a viewer failure. Desktop also has an **Open in browser tab** fallback.
+  Phones have no browser fallback and are untested.
 - **VS Code:** in paseo-vscode's VS Code tab, the Review Relay extension shows the threads in the editor. Install its
   VSIX from Review Relay's GitHub releases, in the same version as the binary, with **Install from VSIX…**; Open VSX
   has only 0.4.3, which keeps a review of its own.

@@ -29,9 +29,12 @@ Every front end joins the same review of the workspace's git root, so you can mi
   and returns to Immediate mode. `/review-relay off` disconnects. `/review-relay install` downloads the pinned Review
   Relay release (see Setup).
 - `/review-relay view` opens the review as a workspace pane, showing everything the branch changes, uncommitted work
-  included. `/review-relay view files` shows every file instead. You can also choose **Review** from the workspace's
-  **+** or Ctrl+T tab menu. The pane follows Paseo's light or dark theme and shows the connected agent; press that chip
-  to open the agent where the app supports it. An empty chip tells you to run `/review-relay` in one.
+  included. A line above it names what is compared, target first: `origin/main ← my-branch`, then the commits and
+  uncommitted changes since the commit where the two meet. The target is the default branch of the `upstream` or
+  `origin` remote as last fetched, else local `main` or `master`. `/review-relay view files` shows every file instead.
+  You can also choose **Review** from the workspace's **+** or Ctrl+T tab menu. The pane follows Paseo's light or dark
+  theme and shows the connected agent; press that chip to open the agent where the app supports it. An empty chip tells
+  you to run `/review-relay` in one.
 - The pane renews its viewer while open and reloads itself after a viewer failure, or you can press **Retry**. Its error
   text names the failed startup, repository, asset layout or RPC step. On desktop, **Open in browser tab** is the
   fallback, including on apps without `HtmlFrame`. Phones have no browser fallback, and phone rendering and input are
@@ -182,11 +185,11 @@ The viewer pane test uses the same isolated daemon, app and browser harness:
 nice node plugins/review-relay/e2e/pane.mjs
 ```
 
-Its 18 checks cover opening the panel, rendering and theme, the agent chip and navigation, reopening with the slash
-command, killing the viewer process and recovering, keyboard and wheel actions, comments written and received through
-events, delivery to the connected agent, and a sharded 20,000-line response through both the RPC bridge and frame. Input
-uses real keys and wheel actions where headless Firefox delivers them, otherwise synthetic events proven by their
-effect; each result names the path used. It needs one Claude Haiku agent. It shares the other tests' lock and isolation
-rules; screenshots go to `pane/`, failure logs to `console.log`. Run `run.mjs`, `ui.mjs` and `pane.mjs` separately
-before release; none runs in CI. See
+Its 20 checks cover opening the panel, rendering and theme, the compared branches, the agent chip and navigation,
+reopening with the slash command, killing the viewer process and recovering, keyboard and wheel actions, comments
+written and received through events, delivery to the connected agent, and a sharded 20,000-line response through both
+the RPC bridge and frame. Input uses real keys and wheel actions where headless Firefox delivers them, otherwise
+synthetic events proven by their effect; each result names the path used. It needs one Claude Haiku agent. It shares the
+other tests' lock and isolation rules; screenshots go to `pane/`, failure logs to `console.log`. Run `run.mjs`, `ui.mjs`
+and `pane.mjs` separately before release; none runs in CI. See
 [dev/docs/review-relay/e2e.md](../../dev/docs/review-relay/e2e.md#viewer-pane-test-050).
