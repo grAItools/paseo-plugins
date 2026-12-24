@@ -10,6 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - The Review pane names what it compares, target first as on GitHub: `origin/main ← my-branch`, with the number of
   commits, whether there are uncommitted changes, and the commit the diff starts from.
+- **Choose commits** in the Review pane shows a part of the branch: the uncommitted changes, everything from a commit up
+  to now, or only older commits, which are read-only.
 
 ## [0.5.1] - 2026-12-25
 

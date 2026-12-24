@@ -257,6 +257,11 @@ connected to when the call began. `commentId` must be a UUID. Writes are not ret
   the target and merge base come from that file list, the source from `git status` and `git rev-list` in the root
   (`server/comparison.ts`). The files view compares nothing and shows no line; nor does the pane when git fails, which
   is logged once. The list waits at most 300 ms for git. The text is in `client/comparison-label.ts`.
+- **Commit picker** ([ADR 0029](adr/0029-review-a-part-of-the-branch.md)): **Choose commits** shows a part of the
+  branch. The panel keeps the range and sends it with each request; `server/pane.ts` turns it into the `args` of
+  `/v1/files`, `/v1/view` and `/v1/reviewed`, and refuses any query key from the page but `path` and `full`. Ranges that
+  end at an older commit hide comments and answer comment writes with 409. A new range reloads the page. The press logic
+  is in `client/commit-range.ts`, the dialog in `client/commit-picker.tsx`.
 - **Viewer fallback:** `review.viewer` accepts `{agentId, kind}` or `{workspaceId, kind}` and returns a browser-held
   URL. Apps without `HtmlFrame` still get the guard and desktop browser button, as do explicit Retry actions on errors.
   Browser tabs cannot renew, so their viewers stay until plugin shutdown. Phones have no browser fallback and are
@@ -280,9 +285,10 @@ In `shared/contracts.ts`:
 - `review.viewer.page({ workspaceId, kind, leaseId })` returns `{ok, html?, agent?, error?}` and acquires the lease.
 - `review.viewer.lease({ workspaceId, kind, leaseId, action: "renew" | "release" })` returns `running:false` when a
   renewal finds no live process.
-- `review.viewer.request({ workspaceId, kind, method, path, body? })` forwards one allowlisted request without starting
-  a viewer, and adds `comparison` to a file list; `review.viewer.events` relays viewer events and connected-agent
-  changes.
+- `review.viewer.request({ workspaceId, kind, method, path, body?, range? })` forwards one allowlisted request without
+  starting a viewer, and adds `comparison` to a file list; `range: { base, head }` shows a part of the branch.
+  `review.viewer.events` relays viewer events and connected-agent changes.
+- `review.viewer.commits({ workspaceId })` returns `{ ok, commits?, more?, error? }`, the branch's commits newest first.
 - `review.status({ agentId })` returns `{ connected, root?, waiting, unsent, overallUnsent, online, binary?, version?,
   tmpdir, mode, held?, failed?, error? }`.
 
@@ -306,7 +312,7 @@ plugins/review-relay/
   server/tools.ts        the agent tools
   server/viewer.ts       the --no-window viewer processes and their leases
   server/pane.ts         viewer page inlining, request allowlist, SSE and agent events
-  server/comparison.ts   what the branch view compares: target, source and commit count
+  server/comparison.ts   what the branch view compares: target, source and commit count; the branch's commits
   server/paseo-ports.ts  the plugin's access to Paseo
   server/types.ts        shared server types
   shared/contracts.ts    RPCs, settings schema, timeline row schema
@@ -317,6 +323,7 @@ plugins/review-relay/
 
 ## Known limits
 
+- **No comments on older commits.** Review Relay's comments hold no commit, so the pane hides and refuses them there.
 - **Phone pane untested.** Its WebView rendering, focus, keyboard, scrolling and recovery need the post-release device
   check. Phones also lack the desktop browser-tab fallback.
 - **Review mode holds only the message.** Review Relay has no drafts, so an agent that lists comments sees them before

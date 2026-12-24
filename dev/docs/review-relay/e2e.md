@@ -322,13 +322,14 @@ renamed; its frame-tree dumps, lifecycle logging and one-minute idle-RPC instrum
   isolation, while `pane.mjs` adds only fixture-specific helpers.
 
 Run `nice node plugins/review-relay/e2e/pane.mjs` from the repo root. It needs the same CLI, Review Relay binary, Claude
-login and Firefox as `ui.mjs`, and creates one connected Claude Haiku agent titled **Viewer pane e2e agent**. Its 20
+login and Firefox as `ui.mjs`, and creates one connected Claude Haiku agent titled **Viewer pane e2e agent**. Its 25
 checks cover:
 
 1. connecting the agent, listing Review in the tab launcher, and opening the panel;
 2. real viewer content, not merely an empty `#tree`: the expected file and highlighted diff, plus the shim's light/dark
    mode, body background and accent variable, and the line naming the target and source branches, which must follow a
-   commit made while the pane is open;
+   commit made while the pane is open; then the commit picker: the last commit with the uncommitted changes, one older
+   commit that refuses a comment without a reload, back to all changes, and rows that stay put when one is pressed;
 3. the **Connected to Viewer pane e2e agent** chip and opening that agent's tab in place, then reopening the pane with
    `/review-relay view`. The workspace URL can stay unchanged; opening the agent requires a visible composer and
    reopening requires a rendered viewer;

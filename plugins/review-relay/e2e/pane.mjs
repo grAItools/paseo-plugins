@@ -11,6 +11,7 @@
 //   0  the "+" launcher lists and opens the review panel
 //   a  the frame renders a highlighted diff and receives Paseo's theme
 //   a  the line above the frame names target and source, and follows a commit
+//   a  the commit picker shows a part of the branch; older commits take no comments
 //   b  the connected-agent chip opens that agent's tab
 //   c  killing the viewer process makes the pane reload and recover
 //   d  keyboard navigation, finder typing and real scrolling reach the frame
@@ -324,6 +325,51 @@ async function main() {
   const moved = await until("the second commit in the line", () => browser.find("^2 commits \\+ uncommitted changes since [0-9a-f]{7}$"), 20_000, 500).catch(() => null);
   check("a the comparison follows a new commit", Boolean(moved), moved?.text ?? "the line did not change");
   await browser.screenshot(path.join(shots, "comparison.png"));
+
+  // The commit picker. Each choice reloads the frame, whose file list must then hold that part only.
+  const press = async (pattern) => {
+    await until(`something to press at /${pattern}/`, () => browser.find(pattern), 20_000, 200);
+    await browser.click(pattern);
+  };
+  const showing = (line, listed, missing) => until(`the pane at /${line}/`, async () => {
+    const [found, files] = [await browser.find(line), await browser.frameEvaluate("document.querySelector('#tree')?.innerText ?? ''").catch(() => "")];
+    return found && listed.every((name) => files.includes(name)) && !missing.some((name) => files.includes(name)) ? found.text : null;
+  }, 30_000, 300).catch(() => null);
+  await press("^Choose commits$");
+  await until("the commit list", () => browser.find("^a second commit$"), 20_000, 200);
+  await sleep(500); // the dialog's opening animation
+  const rowBefore = await browser.find("^a second commit$");
+  await press("^a second commit$");
+  await until("the picked commit's summary", () => browser.find("^The last commit and the uncommitted changes$"), 5_000, 200).catch(() => null);
+  const rowAfter = await browser.find("^a second commit$");
+  check("a picking a commit does not move the list under the pointer", rowBefore?.y === rowAfter?.y, `y ${rowBefore?.y} -> ${rowAfter?.y}`);
+  await browser.screenshot(path.join(shots, "picker.png"));
+  await press("^Show these changes$");
+  const lastCommit = await showing("^only 1 commit \\+ uncommitted changes since [0-9a-f]{7}$", ["uncommitted.txt"], ["committed.ts"]);
+  check("a the picker shows the last commit and the uncommitted changes only", Boolean(lastCommit), lastCommit ?? "the line or the files are wrong");
+  await browser.screenshot(path.join(shots, "last-commit.png"));
+
+  // Two presses on one commit pick it alone, without the files on disk.
+  await press("^Choose commits$");
+  await press("^committed change$");
+  await until("the start of the range", () => browser.find("^The last 2 commits and the uncommitted changes$"), 5_000, 200).catch(() => null);
+  await press("^committed change$");
+  await press("^Show these changes$");
+  const oldCommit = await showing("^only 1 commit since [0-9a-f]{7} up to [0-9a-f]{7} · read-only, comments hidden$", ["committed.ts"], ["uncommitted.txt"]);
+  check("a the picker shows one older commit, read-only", Boolean(oldCommit), oldCommit ?? "the line or the files are wrong");
+  // A comment typed there is refused in the page's own error bar, and the page is not reloaded.
+  await browser.frameEvaluate("(window.__reviewRelayOldCommit = 'same document', true)");
+  await browser.frameEvaluate(`fetch("/v1/comments", { method: "POST", body: JSON.stringify({ path: "committed.ts", line: 0, body: "refused" }) })
+    .then((response) => response.json().then((body) => { window.__reviewRelayRefused = response.status + " " + body.error; }))`).catch(() => null);
+  const refused = await until("the refusal", () => browser.frameEvaluate("window.__reviewRelayRefused ?? null"), 10_000, 200).catch(() => null);
+  const sameDocument = await browser.frameEvaluate("window.__reviewRelayOldCommit ?? null").catch(() => null);
+  check("a older commits refuse a comment without a reload",
+    String(refused).startsWith("409 ") && sameDocument === "same document" && (await bridgeComments()).length === 0, refused ?? "no answer");
+  await browser.screenshot(path.join(shots, "older-commit.png"));
+
+  await press("^Show all changes$");
+  const all = await showing("^2 commits \\+ uncommitted changes since [0-9a-f]{7}$", ["committed.ts", "uncommitted.txt"], []);
+  check("a Show all changes goes back to the whole branch", Boolean(all), all ?? "the line or the files are wrong");
 
   // The chip names the agent returned by review.viewer.page and navigates through openAgent.
   const chipText = `Connected to Viewer pane e2e agent`;

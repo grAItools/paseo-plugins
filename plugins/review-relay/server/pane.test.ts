@@ -4,9 +4,10 @@ import test from "node:test";
 import vm from "node:vm";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { allowedRequest, forceHumanSource, inlinePage, PAGE_ASSETS, type PaneDeps, SHIM, ViewerPane } from "./pane.ts";
+import { allowedRequest, forceHumanSource, inlinePage, PAGE_ASSETS, type PaneDeps, rangedPath, SHIM, ViewerPane } from "./pane.ts";
 import { type ViewerChild, Viewers } from "./viewer.ts";
 import { shard } from "../client/viewer-shard.ts";
+import { ViewerRange } from "../shared/contracts.ts";
 
 // The shim runs inside a fresh vm realm whose objects (Array, Object) differ from this one, so the
 // strict import's deepEqual fails on prototype identity: the loose one is the check for its values.
@@ -143,7 +144,7 @@ class FakeViewerChild extends EventEmitter implements ViewerChild {
 
 /** A Viewers whose spawn fakes the process, and a fetch that serves a small viewer. */
 function paneHarness(
-  overrides: Pick<PaneDeps, "comparisons" | "log"> & { answer?: (path: string) => string | undefined } = {},
+  overrides: Pick<PaneDeps, "comparisons" | "commits" | "log"> & { answer?: (path: string) => string | undefined } = {},
 ) {
   const spawned: FakeViewerChild[] = [];
   const connectionListeners = new Set<(root: string) => void>();
@@ -158,14 +159,14 @@ function paneHarness(
     startTimeoutMs: 500,
   });
   const fetched: string[] = [];
-  /** Each `/v1` request as sent, query included. */
+  /** Each `/v1` request as sent: method, path, and the diff arguments if it has any. */
   const sent: string[] = [];
   const pane = new ViewerPane(viewers, {
     // The page's asset bodies are the fetch count, not their content, that this harness checks.
     fetch: async (url, init) => {
-      const { pathname: path, search } = new URL(url);
+      const { pathname: path, searchParams } = new URL(url);
       fetched.push(path);
-      if (path.startsWith("/v1/")) sent.push(`${init?.method ?? "GET"} ${path}${search}`);
+      if (path.startsWith("/v1/")) sent.push([init?.method ?? "GET", path, searchParams.get("args")].filter(Boolean).join(" "));
       const body = overrides.answer?.(path) ?? (path === "/" ? PAGE : path.includes("icon") ? "<svg/>" : `/* ${path} */`);
       return new Response(body, { status: 200 });
     },
@@ -180,6 +181,7 @@ function paneHarness(
       return () => connectionListeners.delete(listener);
     },
     ...(overrides.comparisons ? { comparisons: overrides.comparisons } : {}),
+    ...(overrides.commits ? { commits: overrides.commits } : {}),
     ...(overrides.log ? { log: overrides.log } : {}),
   });
   const printed = new Set<FakeViewerChild>();
@@ -256,23 +258,6 @@ test("requests do not revive a stopped viewer; page recovery acquires a new proc
   await harness.viewers.stop();
 });
 
-test("the page cannot pass diff arguments to the viewer", async (t) => {
-  const { pane, viewers, sent, startViewer } = paneHarness();
-  t.after(() => viewers.stop());
-  const page = pane.page("ws", "branch", "lease-a");
-  await startViewer();
-  await page;
-  const args = encodeURIComponent('["--output=/tmp/x"]');
-  // Two are names that fetch turns into `args`; the last has a key the page never sends.
-  for (const query of [`args=${args}`, `path=a&args=${args}`, `scope=${args}`, `%61rgs=${args}`, `ar\tgs=${args}`, `path=a;args=${args}&other=1`]) {
-    await assert.rejects(pane.request("ws", "branch", "GET", `/v1/files?${query}`, undefined), /refuses the query key/, query);
-  }
-  assert.deepEqual(sent, [], "a refused request never reaches the viewer");
-  await pane.request("ws", "branch", "GET", "/v1/view?path=a%26b.ts&full=1", undefined);
-  await pane.request("ws", "branch", "GET", "/v1/files", undefined);
-  assert.deepEqual(sent, ["GET /v1/view?path=a%26b.ts&full=1", "GET /v1/files"]);
-});
-
 test("the event subscription publishes agent changes without an initial event racing the page", async (t) => {
   const harness = paneHarness();
   const controller = new AbortController();
@@ -310,10 +295,16 @@ const HEAD = "b".repeat(40);
 const FILES = { files: [], diff: { args: ["--merge-base", "origin/main"], base: { name: "origin/main", commit: MERGE_BASE } } };
 
 /** A started pane whose viewer answers every `/v1` request with `body`. */
-async function comparingPane(kind: "branch" | "files", body: unknown, comparisons: PaneDeps["comparisons"]) {
+async function comparingPane(
+  kind: "branch" | "files",
+  body: unknown,
+  comparisons: PaneDeps["comparisons"],
+  commits?: PaneDeps["commits"],
+) {
   const logged: string[] = [];
   const harness = paneHarness({
     comparisons,
+    commits,
     log: (line) => logged.push(line),
     answer: (path) => (path.startsWith("/v1/") ? JSON.stringify(body) : undefined),
   });
@@ -326,13 +317,13 @@ async function comparingPane(kind: "branch" | "files", body: unknown, comparison
 test("a branch file list carries its target and source; other answers carry neither", async (t) => {
   const source = { branch: "feature", commit: HEAD, uncommitted: true };
   const { pane, viewers } = await comparingPane("branch", FILES, {
-    read: async (root, target) => (assert.equal(root, "/repo"), { target, source, commits: 3 }),
+    read: async (root, target) => (assert.equal(root, "/repo"), { target, source, commits: 3, gone: false }),
   });
   t.after(() => viewers.stop());
   assert.deepEqual(await pane.request("ws", "branch", "GET", "/v1/files", undefined), {
     status: 200,
     body: FILES,
-    comparison: { target: { name: "origin/main", commit: MERGE_BASE }, source, commits: 3 },
+    comparison: { target: { name: "origin/main", commit: MERGE_BASE }, source, commits: 3, gone: false },
   });
   assert.ok(!("comparison" in (await pane.request("ws", "branch", "GET", "/v1/comments", undefined))));
 });
@@ -360,6 +351,93 @@ test("a file list goes out without a comparison while git has not answered", asy
   const { pane, viewers } = await comparingPane("branch", FILES, { read: async () => undefined });
   t.after(() => viewers.stop());
   assert.deepEqual(await pane.request("ws", "branch", "GET", "/v1/files", undefined), { status: 200, body: FILES });
+});
+
+const NO_COMPARISON: PaneDeps["comparisons"] = { read: async () => undefined };
+const PART = { base: "c".repeat(40), head: null };
+const OLD = { base: "c".repeat(40), head: "d".repeat(40) };
+
+test("a range reaches every request that draws or marks the diff, and no other", async (t) => {
+  const { pane, viewers, sent } = await comparingPane("branch", FILES, NO_COMPARISON);
+  t.after(() => viewers.stop());
+  await pane.request("ws", "branch", "GET", "/v1/files", undefined); // the branch's target is known from here
+  sent.length = 0;
+  await pane.request("ws", "branch", "GET", "/v1/files", undefined, PART);
+  await pane.request("ws", "branch", "GET", "/v1/view?path=a%26b.ts&full=1", undefined, PART);
+  await pane.request("ws", "branch", "PUT", "/v1/reviewed", { path: "a", hash: "b" }, OLD);
+  await pane.request("ws", "branch", "DELETE", "/v1/reviewed", undefined, { base: "HEAD", head: null });
+  await pane.request("ws", "branch", "GET", "/v1/session", undefined, PART);
+  assert.deepEqual(sent, [
+    `GET /v1/files ["${PART.base}"]`,
+    `GET /v1/view ["${PART.base}"]`,
+    `PUT /v1/reviewed ["${OLD.base}","${OLD.head}"]`,
+    `DELETE /v1/reviewed ["HEAD"]`,
+    "GET /v1/session",
+  ]);
+  assert.match(rangedPath("/v1/view?path=a%26b.ts&full=1", PART), /^\/v1\/view\?path=a%26b\.ts&full=1&args=/);
+});
+
+test("the page cannot pass diff arguments of its own", async (t) => {
+  const { pane, viewers, sent } = await comparingPane("branch", FILES, NO_COMPARISON);
+  t.after(() => viewers.stop());
+  const args = encodeURIComponent('["--output=/tmp/x"]');
+  // Two are names that fetch turns into `args`; the last has a key the page never sends.
+  for (const query of [`args=${args}`, `path=a&args=${args}`, `scope=${args}`, `%61rgs=${args}`, `ar\tgs=${args}`, `path=a;args=${args}&other=1`]) {
+    await assert.rejects(pane.request("ws", "branch", "GET", `/v1/files?${query}`, undefined), /refuses the query key/, query);
+    await assert.rejects(pane.request("ws", "branch", "GET", `/v1/files?${query}`, undefined, PART), /refuses the query key/, query);
+  }
+  assert.deepEqual(sent, []);
+  assert.equal(rangedPath("/v1/view?path=a%26b.ts&full=1"), "/v1/view?path=a%26b.ts&full=1", "the page's own keys pass");
+});
+
+test("only full commit ids, and HEAD without an end, make a range", () => {
+  for (const range of [PART, OLD, { base: "HEAD", head: null }]) assert.ok(ViewerRange.safeParse(range).success);
+  for (const range of [
+    { base: "--output=/tmp/x", head: null },
+    { base: `${PART.base}\n--output=/tmp/x`, head: null },
+    { base: "main", head: null },
+    { base: PART.base, head: "HEAD" },
+    { base: "HEAD", head: PART.base },
+  ]) assert.ok(!ViewerRange.safeParse(range).success, JSON.stringify(range));
+});
+
+test("older commits show no comments and take none", async (t) => {
+  const review = { overall: "note", comments: [{ id: "1", path: "a", line: 3 }] };
+  const { pane, viewers, sent } = await comparingPane("branch", review, NO_COMPARISON);
+  t.after(() => viewers.stop());
+  const request = (method: string, path: string, range = OLD as typeof OLD | typeof PART) =>
+    pane.request("ws", "branch", method, path, method === "GET" ? undefined : {}, range);
+  assert.deepEqual((await request("GET", "/v1/comments")).body, { overall: "note", comments: [] });
+  assert.deepEqual((await request("GET", "/v1/comments", PART)).body, review);
+  sent.length = 0;
+  for (const [method, path] of [["POST", "/v1/comments"], ["DELETE", "/v1/comments"], ["DELETE", "/v1/review"]] as const) {
+    assert.equal((await request(method, path)).status, 409, `${method} ${path}`);
+  }
+  assert.deepEqual(sent, [], "a refused write never reaches the review");
+  for (const path of ["/v1/overall", "/v1/layout", "/v1/reviewed"]) assert.equal((await request("PUT", path)).status, 200, path);
+  assert.equal((await request("POST", "/v1/comments", PART)).status, 200);
+});
+
+test("a range keeps the branch's target name, asked for only when no list gave it", async (t) => {
+  const names: string[] = [];
+  const { pane, viewers, sent } = await comparingPane("branch", FILES, {
+    read: async (_root, target, range) => (names.push(`${target.name} ${range?.base}`), undefined),
+  });
+  t.after(() => viewers.stop());
+  await pane.request("ws", "branch", "GET", "/v1/files", undefined, PART);
+  await pane.request("ws", "branch", "GET", "/v1/files", undefined, PART);
+  assert.deepEqual(names, [`origin/main ${PART.base}`, `origin/main ${PART.base}`]);
+  assert.deepEqual(sent, [`GET /v1/files ["${PART.base}"]`, "GET /v1/files", `GET /v1/files ["${PART.base}"]`]);
+});
+
+test("the commits are those since the whole branch's merge base", async (t) => {
+  const listed = { commits: [{ commit: HEAD, parent: MERGE_BASE, subject: "one", date: "2026-12-24T12:00:00Z" }], more: false };
+  const { pane, viewers } = await comparingPane("branch", FILES, NO_COMPARISON, async (root, base) => {
+    assert.deepEqual([root, base], ["/repo", MERGE_BASE]);
+    return listed;
+  });
+  t.after(() => viewers.stop());
+  assert.deepEqual(await pane.commits("ws"), listed);
 });
 
 // ---- The shim, run in a fake frame -------------------------------------------------------------
