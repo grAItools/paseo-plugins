@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Security
+
+- The Review pane refuses `git diff` arguments from the viewer's page. In 0.5.0 a request with `--output=<path>` could
+  overwrite a file on the daemon machine. Review Relay's own page never sends any.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
