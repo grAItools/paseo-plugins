@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-25
+
 ### Security
 
 - The Review pane refuses `git diff` arguments from the viewer's page. In 0.5.0 a request with `--output=<path>` could
@@ -106,7 +108,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   written to.
 - Paseo 0.21.3 or later is required.
 
-[Unreleased]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.5.0...main
+[Unreleased]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.5.1...main
+[0.5.1]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.5.0...review-relay-v0.5.1
 [0.5.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.4.0...review-relay-v0.5.0
 [0.4.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.3.0...review-relay-v0.4.0
 [0.3.0]: https://github.com/grAItools/paseo-plugins/compare/review-relay-v0.2.0...review-relay-v0.3.0
