@@ -1,6 +1,6 @@
 # Review Relay: design
 
-How the plugin works as of 0.5.0. The reasons for each choice are in the [decision records](README.md#decision-records),
+How the plugin works as of 0.6.0. The reasons for each choice are in the [decision records](README.md#decision-records),
 and the facts about Paseo and Review Relay it rests on, cited as F1 to F9, are in [facts.md](facts.md).
 
 ## Goal
