@@ -22,7 +22,7 @@
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.21.6",
-    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-query": "^5.108.8",
     "@types/node": "^24.19.5",
     "@types/react": "~19.2.0",
     "react": "19.1.0",
