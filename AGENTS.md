@@ -35,7 +35,11 @@ Review Relay's end-to-end tests are manual; see [its README](plugins/review-rela
 
 - Commit subjects and PR titles use Conventional Commits. Use the plugin ID as the scope, for example
   `feat(review-relay): …`; use no scope for repository-wide changes such as `docs: …`.
-- Pull requests are squash-merged.
+- Paseo takes every commit on `main` as a new version of every plugin here, and ignores the tags unless a user passes
+  one with `--ref`. Every commit on `main` must therefore leave all plugins fully working; see
+  [dev/CONTRIBUTING.md](dev/CONTRIBUTING.md#every-commit-on-main-is-a-version).
+- Always squash-merge pull requests, so that each one is a single commit on `main`. Never merge half of a change that
+  needs a later pull request to work.
 - Plugins release independently. Create an annotated `<id>-v<version>` tag on the merge commit and never move a pushed
   tag.
 - There are no GitHub releases.

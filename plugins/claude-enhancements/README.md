@@ -46,9 +46,12 @@ The pause saves work that a turn cut off by the limit would lose, and keeps the 
 hour away. A longer pause still costs each agent a full prefill at the restart, unless it was compacted.
 
 ```bash
-paseo plugin install git:grAItools/paseo-plugins:plugins/claude-enhancements --ref claude-enhancements-v0.4.1
+paseo plugin install git:grAItools/paseo-plugins:plugins/claude-enhancements --ref claude-enhancements-v0.5.0
 paseo plugin logs claude-enhancements
 ```
+
+Paseo offers an update for every commit in the repository, even one that changes nothing here. To stay on tagged
+releases, update with `--ref`; see the [repository README](../../README.md#install).
 
 The plugin reads no transcripts and sends nothing anywhere.
 

@@ -6,6 +6,9 @@ review. You write comment threads in the middle of the code, in VS Code or in th
 told about them, answers in the same threads, and you see the answers in place. Requires Paseo 0.21.6 or later and
 Review Relay 0.11.0 or later.
 
+Paseo offers an update for every commit in the repository, even one that changes nothing here. To stay on tagged
+releases, install and update with `--ref`; see the [repository README](../../README.md#install).
+
 ## Where you review
 
 Every front end joins the same review of the workspace's git root, so you can mix them:
