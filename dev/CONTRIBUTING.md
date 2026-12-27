@@ -167,8 +167,9 @@ These are set on GitHub, not in files. Change them only together with this secti
 - Pull requests can only be squash-merged, with the pull request title as the subject. Both the repository settings and
   the `main` ruleset enforce it; [every commit on `main` is a version](#every-commit-on-main-is-a-version).
 - `main` cannot be pushed to directly, force-pushed or deleted. A pull request needs the `check` and
-  `conventional commits` checks to pass; no approval is required. The macOS, real-binary and coverage jobs are not
-  required.
+  `conventional commits` checks to pass, on a branch that is up to date with `main`, so what was tested is what
+  lands. When `main` has moved, update the branch first (`gh pr update-branch`); the checks run again. No approval is
+  required. The macOS, real-binary and coverage jobs are not required.
 - Tags matching `*-v*` cannot be moved or deleted, by anyone, and only repository admins can create them.
 - Private vulnerability reporting and Dependabot alerts are on.
 
