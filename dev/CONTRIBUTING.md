@@ -87,8 +87,32 @@ they fail.
 ## Review Relay end-to-end tests
 
 Review Relay's daemon and UI end-to-end tests run by hand, not as part of `npm test`. Follow the [Review Relay
-instructions](../plugins/review-relay/README.md#end-to-end-test). Run them before each Review Relay release and after
-each Paseo update: they are the checks most likely to catch a change in Paseo that the unit tests cannot see.
+instructions](../plugins/review-relay/README.md#end-to-end-test). Run them before merging a
+change to its behaviour, before each Review Relay release and after each Paseo update: they are the checks most likely
+to catch a change in Paseo that the unit tests cannot see.
+
+## Every commit on main is a version
+
+Paseo has no notion of this repository's releases. For a plugin installed from Git, its update check compares the
+installed commit with the head of the default branch, and offers an update when they differ. It does not read the tags,
+the version in `package.json` or which folder a commit changed, and it does not keep the `--ref` used to install.
+Checked on 2026-12-26 in Paseo 0.22.4 (`plugins/managed-source.js` in the daemon) and in
+[its documentation](https://paseo.sh/docs/reference/plugins.md#plugin-sources).
+
+So each commit on `main`, even one that changes only documentation or the other plugin, is offered to the users of every
+plugin, and they get it as soon as they update without `--ref`. This is accepted: npm packages, Paseo's plugin registry
+or one repository per plugin would give each plugin its own updates, but were turned down for now.
+
+What follows for every pull request:
+
+- It is squash-merged, always. Its intermediate commits, which may not work, never reach `main`.
+- It leaves every plugin fully working on its own. Split a large change so that each part works without the next one.
+- It passes its checks before the merge, not only before the release, including Review Relay's end-to-end tests when
+  that plugin's behaviour changes.
+- If something broken reaches `main`, revert or fix it at once: it is already being offered as an update.
+
+A tag marks a version that is announced in the changelog and can be installed by name. It does not hold back what is on
+`main`.
 
 ## Versions and changelogs
 
@@ -140,10 +164,12 @@ them in the advisory's temporary private fork, then release the affected plugin 
 
 These are set on GitHub, not in files. Change them only together with this section.
 
-- Pull requests can only be squash-merged, with the pull request title as the subject.
+- Pull requests can only be squash-merged, with the pull request title as the subject. Both the repository settings and
+  the `main` ruleset enforce it; [every commit on `main` is a version](#every-commit-on-main-is-a-version).
 - `main` cannot be pushed to directly, force-pushed or deleted. A pull request needs the `check` and
-  `conventional commits` checks to pass; no approval is required. The macOS, real-binary and coverage jobs are not
-  required.
+  `conventional commits` checks to pass, on a branch that is up to date with `main`, so what was tested is what
+  lands. When `main` has moved, update the branch first (`gh pr update-branch`); the checks run again. No approval is
+  required. The macOS, real-binary and coverage jobs are not required.
 - Tags matching `*-v*` cannot be moved or deleted, by anyone, and only repository admins can create them.
 - Private vulnerability reporting and Dependabot alerts are on.
 
